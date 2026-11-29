@@ -21,6 +21,8 @@ import { memberPolicy, memberPolicyDigest, memberRuntimeSettings, MemberReleaseD
   validateMemberContinuation, validateMemberIdentity, verifyMemberSource, verifyMemberAuthority, validateMemberReceipt, deployMemberRelease } from './member-release.mjs';
 import { approvedSchemaReadback, validSchemaPolicy, verifySchemaFirst, validateMigrationDelta,
   SchemaFirstDenied, isCleanStartSchemaKind, completedMigration55PolicyKind } from './commission-schema-first.mjs';
+import { exactSchemaMode, exactSchemaSha, exactSchemaCiRun, releaseCustodian, validateExactSchemaPurpose,
+  isExactSchemaIncident, reconcileExactSchemaIncident, readExactSchemaReadback, validateExactSchemaReadback } from './exact-schema-qualification.mjs';
 import { GitHubEvidenceDenied, canonical, inventoryDigest, maxArtifactBytes,
   gitSourceDigest, verifyGitHubEvidence, verifyGitHubEvidenceForCapture, createGitHubAdmission, validateGitHubAdmission,
   readGitHubArtifact, readAuditFile, validateArtifact, objectDigest, sha256 } from './github-evidence.mjs';
@@ -188,6 +190,8 @@ export async function validateExecutorApproval(api, identity, policy = standingP
     Number.isFinite(Date.parse(pr.merged_at)) &&
     policy.authorization.administrators.some(a => a.id === pr.merged_by?.id && a.login === pr.merged_by?.login),
   'EXECUTOR_ADMINISTRATOR_APPROVAL_REQUIRED');
+  if (identity.exactSchemaQualification !== undefined) requireThat(pr.merged_by.id === releaseCustodian.id &&
+    pr.merged_by.login === releaseCustodian.login, 'EXACT_SCHEMA_CUSTODIAN_MERGE_REQUIRED');
 }
 
 export function validateDispatchInputs(inputs) {
@@ -201,12 +205,14 @@ export function validateDispatchInputs(inputs) {
   const mode = Object.hasOwn(inputs, 'qualification_only') ? inputs.qualification_only : false;
   requireThat([true, false, 'true', 'false'].includes(mode), 'EXECUTOR_INPUT_INVALID');
   const releaseMode = Object.hasOwn(inputs, 'release_mode') ? inputs.release_mode : 'full';
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode]
       .includes(releaseMode) &&
     (releaseMode !== memberPolicy.mode || inputs.sha === memberPolicy.frontendSha),
   'EXECUTOR_INPUT_INVALID');
   const prospectiveMode = inputs.prospective_mode ?? 'none';
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode), 'EXECUTOR_INPUT_INVALID');
+  if (releaseMode === exactSchemaMode) requireThat((mode === true || mode === 'true') && prospectiveMode === 'none' &&
+    inputs.sha === exactSchemaSha && inputs.ci_run_id === exactSchemaCiRun, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   if (prospectiveMode === 'capture-baseline') requireThat((mode === true || mode === 'true') &&
     !inputs.recovery_baseline_run_id && !inputs.recovery_baseline_sha256, 'EXECUTOR_INPUT_INVALID');
   else if (prospectiveMode === 'authorize') requireThat((mode === false || mode === 'false') &&
@@ -283,7 +289,7 @@ export async function loadProspectiveRecovery(api, inputs, qualified, releaseRun
 export function freezeCandidate(qualified, env, policy = standingPolicy, qualificationOnly = false,
   releaseMode = 'full', prospectiveMode = 'none') {
   requireThat(typeof qualificationOnly === 'boolean', 'EXECUTOR_INPUT_INVALID');
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode]
     .includes(releaseMode), 'EXECUTOR_INPUT_INVALID');
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode) &&
     (prospectiveMode === 'none' || qualified.sha === prospectiveRecovery.targetSha && releaseMode === 'full'),
@@ -297,6 +303,7 @@ export function freezeCandidate(qualified, env, policy = standingPolicy, qualifi
     (!external || (shaPattern.test(env.GITHUB_SHA) && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA)),
   'RELEASE_CONTEXT_UNVERIFIABLE');
   const candidate = { ...qualified, version: external ? 4 : 3, qualificationOnly,
+    ...(releaseMode === exactSchemaMode ? { exactSchemaQualification: exactSchemaMode } : {}),
     ...(prospectiveMode !== 'none' ? { prospectiveMode } : {}),
     ...(releaseMode === memberPolicy.mode ? { memberRelease: memberPolicyDigest } : {}),
     ...(releaseMode === frontendReleaseMode ?
@@ -319,6 +326,7 @@ function validateReleaseIdentity(identity) {
     /^[a-f0-9]{64}$/.test(identity.policySha256) &&
     Object.entries(targetIdentity).every(([key, value]) => identity[key] === value),
   'RELEASE_IDENTITY_UNVERIFIABLE');
+  if (identity.exactSchemaQualification !== undefined) validateExactSchemaPurpose(identity);
   if (identity.memberRelease !== undefined) validateMemberIdentity(identity);
   if (identity.frontendRelease !== undefined) validateFrontendSuccessorIdentity(identity);
   if (identity.backendSuccessor !== undefined) validateBackendSuccessorIdentity(identity);
@@ -335,7 +343,8 @@ export function releaseKey(identity) {
     [...releaseIdentityFields, ...(identity.memberRelease !== undefined ? ['memberRelease'] : []),
       ...(identity.frontendRelease !== undefined ? ['frontendRelease'] : []),
       ...(identity.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
-      ...(identity.combinedRelease !== undefined ? ['combinedRelease'] : [])]
+      ...(identity.combinedRelease !== undefined ? ['combinedRelease'] : []),
+      ...(identity.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : [])]
       .map(key => [key, identity[key]]))).digest('hex');
 }
 
@@ -346,7 +355,8 @@ export function verifyCandidate(candidate, qualified, archive, trustedArchive) {
     candidate.memberRelease === qualified.memberRelease &&
     candidate.frontendRelease === qualified.frontendRelease &&
     candidate.backendSuccessor === qualified.backendSuccessor &&
-    candidate.combinedRelease === qualified.combinedRelease, 'CANDIDATE_PURPOSE_MISMATCH');
+    candidate.combinedRelease === qualified.combinedRelease &&
+    candidate.exactSchemaQualification === qualified.exactSchemaQualification, 'CANDIDATE_PURPOSE_MISMATCH');
   for (const key of releaseIdentityFields)
     requireThat(candidate[key] === qualified[key], 'CANDIDATE_PROVENANCE_MISMATCH');
   requireThat(candidate.sourceSha256 === createHash('sha256').update(archive).digest('hex'),
@@ -819,7 +829,8 @@ export function createAuditWriter(identity, emit) {
       ...(identity.memberRelease !== undefined ? { memberRelease: identity.memberRelease } : {}),
       ...(identity.frontendRelease !== undefined ? { frontendRelease: identity.frontendRelease } : {}),
       ...(identity.backendSuccessor !== undefined ? { backendSuccessor: identity.backendSuccessor } : {}),
-      ...(identity.combinedRelease !== undefined ? { combinedRelease: identity.combinedRelease } : {}), ...known });
+      ...(identity.combinedRelease !== undefined ? { combinedRelease: identity.combinedRelease } : {}),
+      ...(identity.exactSchemaQualification !== undefined ? { exactSchemaQualification: identity.exactSchemaQualification } : {}), ...known });
   };
 }
 
@@ -951,6 +962,7 @@ async function releaseProductionJob(api, run, attempt) {
 }
 
 export async function evidencePlan(api, candidate, policy) {
+  if (candidate.exactSchemaQualification !== undefined) validateExactSchemaPurpose(candidate);
   const current = await releaseApi(api)(`/actions/runs/${candidate.releaseRunId}`);
   validateReleaseRun(current);
   requireThat(current.head_sha === (external ? candidate.executorSha : candidate.sha) && current.run_attempt === candidate.releaseRunAttempt &&
@@ -1042,7 +1054,7 @@ export async function evidencePlan(api, candidate, policy) {
   let continuation, partialRenderContinuation, acknowledgedBackend, readinessRenderContinuation;
   const historicalReconciliations = [];
   const priorFailedRuns = [];
-  let prospectiveHistoricalRelease;
+  let prospectiveHistoricalRelease, exactHistoricalReconciliation;
   for (const run of runs.filter(r => r.id !== current.id &&
     r.run_number > (latestObserved?.run_number ?? 0))) {
     // A failed prior run may have submitted a request whose history is not visible
@@ -1055,6 +1067,11 @@ export async function evidencePlan(api, candidate, policy) {
       // Qualification-only success is already authenticated above. Preserve it
       // as a successful check with no deployment, not as a failed run/predecessor.
       if (past?.conclusion === 'success' && production.conclusion === 'skipped') continue;
+      if (isExactSchemaIncident(candidate, run.id)) {
+        exactHistoricalReconciliation = await reconcileExactSchemaIncident(api, candidate, past, attempt, production,
+          () => auditArtifact(api, run, attempt));
+        continue;
+      }
       if (candidate.prospectiveRecovery && String(run.id) === prospectiveRecovery.incompleteReleaseRunId) {
         const incident = candidate.prospectiveRecovery.boundary.historicalIncident;
         validatePinnedHistoricalIncidentEvidence(incident);
@@ -1180,7 +1197,10 @@ export async function evidencePlan(api, candidate, policy) {
   requireThat(candidate.memberRelease === undefined || memberReleases.length === 0,
     'MEMBER_RELEASE_ALREADY_DEPLOYED');
   requireThat(candidate.memberRelease === undefined || continuation, 'MEMBER_CONTINUATION_EVIDENCE_REQUIRED');
+  requireThat(candidate.exactSchemaQualification === undefined || exactHistoricalReconciliation,
+    'EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED');
   return { policySha256: candidate.policySha256, verifiedReleases, priorFailedRuns,
+    ...(exactHistoricalReconciliation ? { exactHistoricalReconciliation } : {}),
     ...(prospectiveHistoricalRelease ? { prospectiveHistoricalRelease } : {}),
     ...(partialRenderContinuation ? { partialRenderContinuation } : {}),
     ...(acknowledgedBackend ? { acknowledgedBackend } : {}),
@@ -2077,7 +2097,9 @@ export async function main(env, options = {}) {
     await validateInfrastructure(api, q, policy);
     await validateCandidateProvenance(api, q);
     const plan = await evidencePlan(api, q, policy);
-    const schemaProof = q.memberRelease === undefined && q.backendSuccessor === undefined ?
+    const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
+      options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation, options.now) : null;
+    const schemaProof = !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
     // Match deploy's recovery selection. prospectiveProof comes only from the
@@ -2087,10 +2109,10 @@ export async function main(env, options = {}) {
     if (q.memberRelease === undefined && q.backendSuccessor === undefined &&
       !q.qualificationOnly && !plan.baseline && !prospectiveProof)
       validateFirstReleaseRecovery(options.recoveryReadback ?? approvedRecoveryReadback, q, policy, options.now, schemaProof);
-    const receipt = createGitHubAdmission(q, policy, evidence, options.now);
+    const receipt = createGitHubAdmission(q, policy, exactProof ? { ...evidence, exactSchemaEvidence: exactProof } : evidence, options.now);
     requireThat(typeof env.AQUA_ADMISSION_RECEIPT_OUTPUT === 'string', 'ADMISSION_OUTPUT_REQUIRED');
     writeFileSync(env.AQUA_ADMISSION_RECEIPT_OUTPUT, JSON.stringify(receipt) + '\n', { flag: 'wx', mode: 0o600 });
-    writeFileSync(`${env.CANDIDATE_DIR}/evidence-plan.json`, JSON.stringify(plan) + '\n');
+    writeFileSync(`${env.CANDIDATE_DIR}/evidence-plan.json`, JSON.stringify(exactProof ? { ...plan, exactSchemaEvidence: exactProof } : plan) + '\n');
     report({ phase: 'admitted', authorizationId: receipt.authorizationId, evidenceSha256: receipt.evidenceSha256,
       inventorySha256: evidence.inventorySha256, evidenceArtifactId: evidence.artifact.id });
     appendFileSync(env.GITHUB_OUTPUT, `baseline-artifact-id=${plan.baseline?.artifactId ?? ''}\n` +

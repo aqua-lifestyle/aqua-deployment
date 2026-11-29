@@ -170,11 +170,15 @@ export function createGitHubAdmission(qualified, policy, evidence, now = Date.no
     ['repository', 'sha', 'ciRunId', 'ciRunAttempt', 'policySha256'].every(k => evidence[k] === qualified[k]),
   'ADMISSION_EVIDENCE_MISMATCH');
   const evidenceSha256 = objectDigest(evidence);
+  check(qualified.exactSchemaQualification === undefined ? evidence.exactSchemaEvidence === undefined :
+    qualified.qualificationOnly === true && evidence.exactSchemaEvidence?.mode === qualified.exactSchemaQualification,
+  'ADMISSION_EXACT_SCHEMA_PURPOSE_MISMATCH');
   const binding = Object.fromEntries([...receiptBindings,
     ...(qualified.memberRelease !== undefined ? ['memberRelease'] : []),
     ...(qualified.frontendRelease !== undefined ? ['frontendRelease'] : []),
     ...(qualified.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
-    ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : [])].map(k => [k, qualified[k]]));
+    ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : []),
+    ...(qualified.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : [])].map(k => [k, qualified[k]]));
   check(receiptBindings.every(k => binding[k] !== undefined), 'ADMISSION_BINDING_INCOMPLETE');
   const expiry = Math.min(time + policy.authorization.maxAdmissionAgeSeconds * 1000,
     Date.parse(evidence.completedAt) + policy.authorization.maxCiAgeSeconds * 1000);
