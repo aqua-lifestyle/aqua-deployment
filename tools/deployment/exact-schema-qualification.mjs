@@ -1,5 +1,7 @@
 import { readFileSync } from 'node:fs';
-import { GitHubEvidenceDenied, objectDigest, sha256, validateArtifact, readGitHubArtifact } from './github-evidence.mjs';
+import { GitHubEvidenceDenied, objectDigest, sha256, validateArtifact, readGitHubArtifact, readGitHubArtifactFiles, readGitBlob } from './github-evidence.mjs';
+import { interruptedSuccessorRunId, failedSuccessorRenderRunId, validateSuccessorEffectContext,
+  validateInterruptedSuccessorRecord, validateFailedSuccessorRenderRecord } from './historical-release-reconciliation.mjs';
 
 export const exactSchemaMode = 'aqgreen-m58-m60-qualification-v1';
 export const exactSchemaSha = 'd732f1c4e05cf34780aebafa4347ae887bfbfbe5';
@@ -38,6 +40,73 @@ export function validateExactSchemaPurpose(q) {
 }
 
 export const isExactSchemaIncident = (q, runId) => q.exactSchemaQualification === exactSchemaMode && String(runId) === failedRunId;
+const predecessorIds = Object.freeze([interruptedSuccessorRunId, failedSuccessorRenderRunId]);
+export const exactSchemaHistoryRunIds = Object.freeze([...predecessorIds, failedRunId]);
+
+// The already-authenticated admission of run 90 retained these exact historical
+// observations. Carry them as facts only, never as continuation or live state.
+export function validateExactSchemaPriorEffects(plan, executions) {
+  const staged = validateInterruptedSuccessorRecord(), failed = validateFailedSuccessorRenderRecord();
+  check(Array.isArray(executions) && executions.length === predecessorIds.length &&
+    executions.every((execution, index) => String(execution?.run?.id) === predecessorIds[index]),
+  'EXACT_HISTORY_PRIOR_EXECUTIONS_REQUIRED');
+  const [stageRun, failedRun] = executions.map(({ run, attempt, production }) => validateSuccessorEffectContext(run, attempt, production));
+  const rows = plan?.historicalReconciliations;
+  check(Array.isArray(rows), 'EXACT_HISTORY_PRIOR_EFFECTS_REQUIRED');
+  const facts = [stageRun, failedRun].map((run, index) => {
+    const matches = rows.filter(row => row?.runId === run.id);
+    const row = matches[0], audit = index === 0 ? staged.originalAudit : failed.audit;
+    check(matches.length === 1 && row.runAttempt === 1 && row.executorSha === run.executorSha &&
+      ['artifactId', 'archiveSha256', 'rowsSha256'].every(k => row[k] === audit[k]) &&
+      row.originalConclusion === 'failure' && row.terminalFailureCode === run.terminalCode &&
+      ['successfulFullReleasePredecessor', 'automaticResumeAuthorized', 'replayAuthority', 'deploymentAuthority',
+        'migrationAuthority', 'financialAuthority', 'configurationTriggeredRestartAbsenceEstablished'].every(k => row[k] === false),
+    'EXACT_HISTORY_PRIOR_EFFECTS_MISMATCH');
+    return Object.freeze(row);
+  });
+  const [stagedFact, failedFact] = facts;
+  check(stagedFact.outcome === staged.scope.outcome && stagedFact.payload === 'MATCH' && stagedFact.pin === 'UNVERIFIED' &&
+    stagedFact.renderHistorySha256 === staged.diagnostic.renderHistorySha256 &&
+    failedFact.outcome === failed.scope.outcome && failedFact.renderStatus === 'update_failed' &&
+    failedFact.renderDeployId === failed.renderObservation.targetDeployId && failedFact.sourceSha === failed.source.sha &&
+    failedFact.priorHistorySha256 === stagedFact.renderHistorySha256 &&
+    failedFact.expectedHistorySha256 === failed.renderObservation.expectedFullHistoryAfterTargetSha256 &&
+    failedFact.currentStagedConfiguration === 'UNVERIFIED' && failedFact.providerIssuedFailureReason === 'UNKNOWN' &&
+    failedFact.noMigratorRequestByThisRun === true && failedFact.noVercelRequestByThisRun === true,
+  'EXACT_HISTORY_PRIOR_EFFECTS_MISMATCH');
+  return Object.freeze(facts);
+}
+
+async function readExactIncidentPlan(api, q, run, admissionId, repositoryId) {
+  const artifact = validateArtifact(await api.executor(`/actions/artifacts/${admissionId}`), failedRunId, failedExecutor,
+    `verified-admission-${failedRunId}-1`, repositoryId);
+  check(artifact.id === admissionId && artifact.digest === 'sha256:71db9ed31f22be78fe19e284a1b5c29b8ef56673b12040362f7c0c56c88cbab2',
+    'EXACT_HISTORY_ADMISSION_ARTIFACT_MISMATCH');
+  const files = await readGitHubArtifactFiles(api, 'executor', artifact, ['admission-receipt.json', 'evidence-plan.json']);
+  check(sha256(files['admission-receipt.json']) === '59d7ea8ac65391d71b652cca7f752f88ce8903b4ccc136c4518e6ddde3671f88' &&
+    sha256(files['evidence-plan.json']) === 'e9f50f57dfd04803cc9f4063b9e7d03ff9858352141ac74d37ddf13d34da7caf',
+  'EXACT_HISTORY_ADMISSION_CONTENT_MISMATCH');
+  const receipt = JSON.parse(files['admission-receipt.json']), plan = JSON.parse(files['evidence-plan.json']);
+  check(receipt.releaseRunId === failedRunId && receipt.releaseRunAttempt === run.run_attempt && receipt.executorSha === failedExecutor &&
+    receipt.sha === failedSource && receipt.qualificationOnly === false && receipt.repository === q.repository &&
+    receipt.executorRepository === q.executorRepository &&
+    ['renderServiceId', 'vercelProjectId', 'vercelTeamId'].every(k => receipt[k] === q[k]) &&
+    receipt.policySha256 === plan.policySha256, 'EXACT_HISTORY_ADMISSION_SCOPE_MISMATCH');
+  return plan;
+}
+
+export async function reconcileExactSchemaHistory(api, q, readExecution, getAudit) {
+  validateExactSchemaPurpose(q);
+  const executions = await Promise.all(exactSchemaHistoryRunIds.map(readExecution));
+  check(executions.every(Boolean), 'EXACT_HISTORY_PRIOR_EXECUTIONS_REQUIRED');
+  const { run, attempt, production } = executions.at(-1);
+  const proof = await reconcileExactSchemaIncident(api, q, run, attempt, production, () => getAudit(run, attempt));
+  const repository = await api.executor('');
+  const artifactId = '14909133666';
+  const plan = await readExactIncidentPlan(api, q, run, artifactId, repository.id);
+  return Object.freeze({ ...proof, predecessorAdmissionArtifactId: artifactId,
+    priorEffects: validateExactSchemaPriorEffects(plan, executions.slice(0, -1)), currentProviderState: 'UNVERIFIED' });
+}
 
 // The protected merge pins the sanitized provider finding; no mutable dashboard
 // result or free-form comment alone is a substitute for the immutable audit.
@@ -92,18 +161,42 @@ export async function reconcileExactSchemaIncident(api, q, run, attempt, product
     frontendRequestedByRun: false, currentDatabaseVerified: false, deploymentAuthority: false });
 }
 
+const migrationDir = 'AqualLifeStyle/9.4.2/aspnet-core/src/AqualLifeStyle.EntityFrameworkCore/Migrations';
+const artifactDir = 'tools/deployment/sql/aqgreen-m58-m60';
 export const exactSchemaMigrations = Object.freeze([
-  Object.freeze({ id: '20261128123707_AddAQGreenAdministratorAdmission', sqlSha256: 'bef29e101d3108bf8a788308e645bc4db7ca50c383585e0f6956f894a8b101b6' }),
-  Object.freeze({ id: '20261128142657_GuardAQGreenHistoricalReviewCancellation', sqlSha256: '0808538b2cda1f2b37ecc47e49fa4df806e82471ab503cac491d5805428507e6' }),
-  Object.freeze({ id: '20261128175927_BindVerifiedAQGreenHistoricalCounts', sqlSha256: '52444d7a0960d0a36f54cb7938af244983baeea67f389c9716046cb620b9c371' })
-]);
+  [58, '20261128123707_AddAQGreenAdministratorAdmission', 'bef29e101d3108bf8a788308e645bc4db7ca50c383585e0f6956f894a8b101b6',
+    'a8551f05b2cea242ff2f04a337fd7dd2df8bac76', 'ddd221a5b33e054ad288e7c1d1364d7d8c8ba54dcc8535abfae3f8bc6bf1e252'],
+  [59, '20261128142657_GuardAQGreenHistoricalReviewCancellation', '0808538b2cda1f2b37ecc47e49fa4df806e82471ab503cac491d5805428507e6',
+    'c6abb9284016293e14743b391e60641a88bb246c', 'fe5aa46d588f72245055eec8de6cab3e5367a377eaff495ab33e8f212351a0ff'],
+  [60, '20261128175927_BindVerifiedAQGreenHistoricalCounts', '52444d7a0960d0a36f54cb7938af244983baeea67f389c9716046cb620b9c371',
+    '36fe41b12de1fcdcee279391b1bdcf2cb80f3e6f', '33aeb02b0fbdbaae09ad80a69a9449d473d5dd4009c890fc8170b335a4235418']
+].map(([sequence, id, sqlSha256, artifactBlobSha, definitionSha256]) => Object.freeze({ sequence, id,
+  sqlSha256, artifactBlobSha, artifactPath: `${artifactDir}/${sequence}.sql`, definitionSha256, definitionPath: `${migrationDir}/${id}.cs` })));
+const verifiedSqlPlans = new WeakSet();
+
+export function verifyExactSchemaSqlArtifacts(q, sourceDir, {
+  readDefinitionDigest = (dir, sha, path) => sha256(readGitBlob(dir, sha, path).bytes), readArtifact = readGitBlob
+} = {}) {
+  validateExactSchemaPurpose(q);
+  const migrations = exactSchemaMigrations.map(pin => {
+    check(readDefinitionDigest(sourceDir, q.sha, pin.definitionPath) === pin.definitionSha256,
+      'EXACT_SCHEMA_MIGRATION_DEFINITION_MISMATCH');
+    const artifact = readArtifact('.', q.executorSha, pin.artifactPath);
+    check(Buffer.isBuffer(artifact?.bytes), 'EXACT_SCHEMA_SQL_ARTIFACT_REQUIRED');
+    const sqlSha256 = sha256(artifact.bytes);
+    check(artifact.blobSha === pin.artifactBlobSha && sqlSha256 === pin.sqlSha256, 'EXACT_SCHEMA_SQL_ARTIFACT_MISMATCH');
+    return Object.freeze({ ...pin, sqlSha256, artifactBlobSha: artifact.blobSha });
+  });
+  const plan = Object.freeze({ sourceSha: q.sha, executorSha: q.executorSha, migrations: Object.freeze(migrations) });
+  verifiedSqlPlans.add(plan);
+  return plan;
+}
 const beforeHistory = '047279252e2f35e84038dba4a8405430b60f4741e85c95cd9198e2406fe8e782';
 const afterHistory = '25f1642de354629ca07950ac88a5bd8b9fafc070daeb23484b3d79495f94bdd8';
 const beforeSchema = '27c55cd3dfbb93319aeeb17b463912fc7c366367a056aee7d0fc7aa629ad3664';
 const afterSchema = '72d2390fbbaf8a89c1d7d674a8559775955429e14307241e7ef65e4c103ef105';
 // Expected commissioned identity, not a live or historical SQL observation.
 const expectedDatabase = '1be505af7b4ba8efd991448f8ab301c771deb4c962c5eb02c459b14bd6f0c6fe';
-const migrationPlanSha256 = objectDigest(exactSchemaMigrations);
 
 export function readExactSchemaReadback() {
   // Only the exact, owner-approved protected checkout can supply this file.
@@ -118,12 +211,17 @@ export function readExactSchemaReadback() {
   }
 }
 
-export function validateExactSchemaReadback(bundle, q, history, now = Date.now) {
+export function validateExactSchemaReadback(bundle, q, history, sqlPlan, now = Date.now) {
   validateExactSchemaPurpose(q);
   check(history?.recordId === incident.recordId && history.runId === failedRunId && history.auditDigest === incident.auditDigest &&
-    history.purpose === exactSchemaMode, 'EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED');
+    history.purpose === exactSchemaMode && history.currentProviderState === 'UNVERIFIED' &&
+    objectDigest(history.priorEffects?.map(row => row.runId) ?? []) === objectDigest(predecessorIds),
+  'EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED');
   check(exact(bundle, ['contract', 'sourceSha', 'renderServiceId', 'vercelProjectId', 'vercelTeamId',
     'migrations', 'before', 'compatibility', 'recovery', 'authorization', 'operation', 'after']), 'EXACT_SCHEMA_READBACK_REQUIRED');
+  check(verifiedSqlPlans.has(sqlPlan) && sqlPlan.sourceSha === q.sha && sqlPlan.executorSha === q.executorSha,
+    'EXACT_SCHEMA_VERIFIED_SQL_REQUIRED');
+  const migrationPlanSha256 = objectDigest(sqlPlan.migrations);
   check(bundle.contract === 'aqua.exact-schema-first-readback-v1' && bundle.sourceSha === q.sha &&
     ['renderServiceId', 'vercelProjectId', 'vercelTeamId'].every(k => bundle[k] === q[k]) &&
     objectDigest(bundle.migrations) === migrationPlanSha256, 'EXACT_SCHEMA_SOURCE_OR_SQL_MISMATCH');
@@ -177,5 +275,5 @@ export function validateExactSchemaReadback(bundle, q, history, now = Date.now) 
     complete < post && post <= current && before.apiMappingEvidenceSha256 === after.apiMappingEvidenceSha256,
   'EXACT_SCHEMA_EVIDENCE_ORDER_OR_FRESHNESS_INVALID');
   return Object.freeze({ mode: exactSchemaMode, readbackSha256: objectDigest(bundle), historySha256: objectDigest(history),
-    migrationPlanSha256, outcome: 'SCHEMA_FIRST_EVIDENCE_VERIFIED_FOR_QUALIFICATION_ONLY' });
+    migrationPlanSha256, sqlArtifacts: sqlPlan.migrations, outcome: 'SCHEMA_FIRST_EVIDENCE_VERIFIED_FOR_QUALIFICATION_ONLY' });
 }

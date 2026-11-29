@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { createGitHubAdmission, objectDigest, validateGitHubAdmission } from './github-evidence.mjs';
 import { deploy, freezeCandidate, standingPolicy, targets, validateDispatchInputs, validateExecutorApproval } from './release-control.mjs';
-import { exactSchemaCiRun, exactSchemaMigrations, exactSchemaMode, exactSchemaSha, isExactSchemaIncident,
-  reconcileExactSchemaIncident, validateExactSchemaReadback } from './exact-schema-qualification.mjs';
+import { exactSchemaCiRun, exactSchemaHistoryRunIds, exactSchemaMigrations, exactSchemaMode, exactSchemaSha, isExactSchemaIncident,
+  reconcileExactSchemaHistory, reconcileExactSchemaIncident, validateExactSchemaPriorEffects, validateExactSchemaReadback,
+  verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
+import { validateFailedSuccessorRenderRecord, validateHistoricalContext, validateInterruptedSuccessorRecord } from './historical-release-reconciliation.mjs';
 import { runnerEnv } from './fixtures/provider.mjs';
 
 // Source migration IDs, not a readback of a production history table.
@@ -68,10 +70,51 @@ const history = `20260622121451_InitialCreate
 const source = { repository: targets.repository, sha: exactSchemaSha, ciRunId: exactSchemaCiRun, ciRunAttempt: 1 };
 const q = freezeCandidate(source, runnerEnv(), standingPolicy, true, exactSchemaMode);
 const syntheticHistoryProof = { runId: '45373150714', recordId: 'AQG-REC-45373150714-1', purpose: exactSchemaMode,
-  auditDigest: '3d1824828fc8ee4ab2f9bb487affa59a72a8bf2a7001e52d8b2613ee7eb68103' };
+  auditDigest: '3d1824828fc8ee4ab2f9bb487affa59a72a8bf2a7001e52d8b2613ee7eb68103', currentProviderState: 'UNVERIFIED' };
 const at = minute => `2026-11-29T10:${String(minute).padStart(2, '0')}:00Z`;
 const now = () => Date.parse(at(30));
 const h = char => char.repeat(64);
+const artifactReadback = (_, __, path) => ({ blobSha: exactSchemaMigrations.find(pin => pin.artifactPath === path).artifactBlobSha,
+  bytes: readFileSync(path) });
+// External app Git and protected runner context are fixture boundaries; SQL
+// bytes here are the real committed artifacts, not generated test substitutes.
+const definitionDigest = (_, sha, path) => {
+  assert.equal(sha, exactSchemaSha);
+  return exactSchemaMigrations.find(pin => pin.definitionPath === path).definitionSha256;
+};
+const verifySql = (readArtifact = artifactReadback, readDefinitionDigest = definitionDigest) =>
+  verifyExactSchemaSqlArtifacts(q, 'synthetic-source-git', { readArtifact, readDefinitionDigest });
+
+function priorHistoryFixture() {
+  const stage = validateInterruptedSuccessorRecord(), failed = validateFailedSuccessorRenderRecord();
+  const executions = [stage.originalRun, failed.run].map(pin => {
+    const id = Number(pin.id), repo = { full_name: q.executorRepository };
+    return { attempt: 1, run: { id, run_number: pin.number, run_attempt: 1, head_sha: pin.executorSha,
+      status: 'completed', conclusion: 'failure', created_at: pin.createdAt, actor: pin.actor,
+      repository: repo, head_repository: repo, head_branch: 'main', event: 'workflow_dispatch',
+      path: '.github/workflows/deploy.yml', name: 'Qualified production executor' },
+    production: { id: Number(pin.productionJobId), run_id: id, run_attempt: 1, status: 'completed', conclusion: 'failure',
+      name: 'Unattended recovery release', steps: [{ conclusion: 'failure',
+        name: 'Revalidate policy, provenance, providers and recovery before automatic deployment' }] } };
+  });
+  const fact = (pin, audit) => ({ runId: pin.id, runAttempt: 1, executorSha: pin.executorSha, artifactId: audit.artifactId,
+    archiveSha256: audit.archiveSha256, rowsSha256: audit.rowsSha256, originalConclusion: 'failure', terminalFailureCode: pin.terminalCode,
+    successfulFullReleasePredecessor: false, automaticResumeAuthorized: false, replayAuthority: false, deploymentAuthority: false,
+    migrationAuthority: false, financialAuthority: false, configurationTriggeredRestartAbsenceEstablished: false });
+  const stagedFact = { ...fact(stage.originalRun, stage.originalAudit), outcome: 'ACKNOWLEDGED_PARTIAL_RENDER_CONFIGURATION_WRITE',
+    payload: 'MATCH', pin: 'UNVERIFIED', renderHistorySha256: stage.diagnostic.renderHistorySha256 };
+  const failureFact = { ...fact(failed.run, failed.audit), outcome: 'ACKNOWLEDGED_RENDER_UPDATE_FAILED_AFTER_SUCCESSOR_STAGING',
+    renderStatus: 'update_failed', renderDeployId: failed.renderObservation.targetDeployId, sourceSha: failed.source.sha,
+    priorHistorySha256: stagedFact.renderHistorySha256, expectedHistorySha256: failed.renderObservation.expectedFullHistoryAfterTargetSha256,
+    currentStagedConfiguration: 'UNVERIFIED', providerIssuedFailureReason: 'UNKNOWN', noMigratorRequestByThisRun: true,
+    noVercelRequestByThisRun: true };
+  const plan = { historicalReconciliations: [failureFact, stagedFact] };
+  return { executions, plan };
+}
+const historyProof = () => {
+  const { executions, plan } = priorHistoryFixture();
+  return { ...syntheticHistoryProof, priorEffects: validateExactSchemaPriorEffects(plan, executions) };
+};
 
 function syntheticReadback() {
   const migrations = structuredClone(exactSchemaMigrations);
@@ -115,6 +158,52 @@ test('exact historical exception never applies to other modes, runs or attempts'
     () => assert.fail('must not request an audit')), /EXACT_HISTORY_RUN_MISMATCH/);
 });
 
+test('all three failed runs can reach readback verification without inheriting old continuation authority', async () => {
+  const { executions, plan } = priorHistoryFixture();
+  const history = { ...syntheticHistoryProof, priorEffects: validateExactSchemaPriorEffects(plan, executions) };
+  assert.deepEqual([...history.priorEffects.map(row => row.runId), history.runId], exactSchemaHistoryRunIds);
+  for (const { run, attempt, production } of executions) {
+    assert.throws(() => validateHistoricalContext(run, attempt, production, q, targets), /CANDIDATE_OR_TARGET_CHANGED/);
+    const unrelated = freezeCandidate({ ...source, sha: 'f'.repeat(40) }, runnerEnv(), standingPolicy, false);
+    assert.throws(() => validateHistoricalContext(run, attempt, production, unrelated, targets), /CANDIDATE_OR_TARGET_CHANGED/);
+  }
+  assert.equal(history.priorEffects[0].pin, 'UNVERIFIED');
+  assert.equal(history.priorEffects[1].renderStatus, 'update_failed');
+  assert.equal(history.currentProviderState, 'UNVERIFIED');
+  assert.ok(history.priorEffects.every(row => row.originalConclusion === 'failure' && !row.automaticResumeAuthorized));
+  assert.equal(validateExactSchemaReadback(syntheticReadback(), q, history, verifySql(), now).mode, exactSchemaMode);
+  const inspected = [];
+  await assert.rejects(reconcileExactSchemaHistory(null, q, async id => {
+    inspected.push(id); return executions.find(x => String(x.run.id) === id);
+  }, () => assert.fail('missing third execution must stop before audit access')), /EXACT_HISTORY_PRIOR_EXECUTIONS_REQUIRED/);
+  assert.deepEqual(inspected, exactSchemaHistoryRunIds);
+  assert.throws(() => validateExactSchemaPriorEffects({ historicalReconciliations: [plan.historicalReconciliations[0]] }, executions),
+    /EXACT_HISTORY_PRIOR_EFFECTS_MISMATCH/);
+  assert.throws(() => validateExactSchemaPriorEffects(plan, [{ ...executions[0], attempt: 2 }, executions[1]]),
+    /INTERRUPTED_SUCCESSOR_EXECUTION_CHANGED/);
+  const changed = structuredClone(plan);
+  changed.historicalReconciliations[1].pin = 'MATCH';
+  assert.throws(() => validateExactSchemaPriorEffects(changed, executions), /EXACT_HISTORY_PRIOR_EFFECTS_MISMATCH/);
+});
+
+test('readback cannot substitute SQL claims for bytes or swap authenticated artifact identities', () => {
+  const bundle = syntheticReadback(), history = historyProof(), verified = verifySql();
+  const receipt = validateExactSchemaReadback(bundle, q, history, verified, now);
+  assert.deepEqual(receipt.sqlArtifacts, bundle.operation.migrations);
+  assert.throws(() => validateExactSchemaReadback(bundle, q, history, structuredClone(verified), now), /EXACT_SCHEMA_VERIFIED_SQL_REQUIRED/);
+  assert.throws(() => verifySql((...args) => {
+    const artifact = artifactReadback(...args);
+    if (args[2].endsWith('/59.sql')) artifact.bytes[12] ^= 1; // original blob ID and every declared digest unchanged
+    return artifact;
+  }), /EXACT_SCHEMA_SQL_ARTIFACT_MISMATCH/);
+  assert.throws(() => verifySql((dir, sha, path) => artifactReadback(dir, sha, path.replace('/59.sql', '/60.sql'))),
+    /EXACT_SCHEMA_SQL_ARTIFACT_MISMATCH/);
+  assert.throws(() => verifySql(() => null), /EXACT_SCHEMA_SQL_ARTIFACT_REQUIRED/);
+  assert.throws(() => verifySql(artifactReadback, () => h('0')), /EXACT_SCHEMA_MIGRATION_DEFINITION_MISMATCH/);
+  bundle.operation.migrations[0].artifactBlobSha = '1'.repeat(40);
+  assert.throws(() => validateExactSchemaReadback(bundle, q, history, verified, now), /EXACT_SCHEMA_MIGRATION_COMPLETION_REQUIRED/);
+});
+
 test('exact lane requires a custodian-approved protected executor merge', async () => {
   const pr = { number: 999, merged: true, state: 'closed', merge_commit_sha: q.executorSha, merged_at: at(7),
     base: { ref: 'main', repo: { full_name: q.executorRepository } }, merged_by: { login: 'Xolani-M', id: 86495928 } };
@@ -126,7 +215,7 @@ test('exact lane requires a custodian-approved protected executor merge', async 
 });
 
 test('verified schema-first evidence is digest-bound and cannot grant provider access or activation', async () => {
-  const exactSchemaEvidence = validateExactSchemaReadback(syntheticReadback(), q, syntheticHistoryProof, now);
+  const exactSchemaEvidence = validateExactSchemaReadback(syntheticReadback(), q, historyProof(), verifySql(), now);
   const evidence = { ...q, mode: 'github-evidence-v1', inventorySha256: standingPolicy.authorization.inventorySha256,
     completedAt: at(1), exactSchemaEvidence };
   const receipt = createGitHubAdmission(q, standingPolicy, evidence, now);
@@ -143,7 +232,8 @@ test('verified schema-first evidence is digest-bound and cannot grant provider a
 });
 
 test('required exact production, compatibility, independently verified post-state, and recovery bindings fail closed', () => {
-  const check = (bundle, proof = syntheticHistoryProof, clock = now) => validateExactSchemaReadback(bundle, q, proof, clock);
+  const history = historyProof(), sql = verifySql();
+  const check = (bundle, proof = history, clock = now) => validateExactSchemaReadback(bundle, q, proof, sql, clock);
   assert.throws(() => check(null), /EXACT_SCHEMA_READBACK_REQUIRED/);
   assert.throws(() => check(syntheticReadback(), {}), /EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED/);
   for (const [edit, code] of [
@@ -171,5 +261,5 @@ test('required exact production, compatibility, independently verified post-stat
     const bundle = syntheticReadback(); edit(bundle);
     assert.throws(() => check(bundle), new RegExp(`EXACT_SCHEMA_${code}`));
   }
-  assert.throws(() => check(syntheticReadback(), syntheticHistoryProof, () => Date.parse(at(55))), /ORDER_OR_FRESHNESS_INVALID/);
+  assert.throws(() => check(syntheticReadback(), history, () => Date.parse(at(55))), /ORDER_OR_FRESHNESS_INVALID/);
 });

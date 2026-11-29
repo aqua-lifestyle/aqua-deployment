@@ -22,7 +22,8 @@ import { memberPolicy, memberPolicyDigest, memberRuntimeSettings, MemberReleaseD
 import { approvedSchemaReadback, validSchemaPolicy, verifySchemaFirst, validateMigrationDelta,
   SchemaFirstDenied, isCleanStartSchemaKind, completedMigration55PolicyKind } from './commission-schema-first.mjs';
 import { exactSchemaMode, exactSchemaSha, exactSchemaCiRun, releaseCustodian, validateExactSchemaPurpose,
-  isExactSchemaIncident, reconcileExactSchemaIncident, readExactSchemaReadback, validateExactSchemaReadback } from './exact-schema-qualification.mjs';
+  exactSchemaHistoryRunIds, reconcileExactSchemaHistory, readExactSchemaReadback, validateExactSchemaReadback,
+  verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
 import { GitHubEvidenceDenied, canonical, inventoryDigest, maxArtifactBytes,
   gitSourceDigest, verifyGitHubEvidence, verifyGitHubEvidenceForCapture, createGitHubAdmission, validateGitHubAdmission,
   readGitHubArtifact, readAuditFile, validateArtifact, objectDigest, sha256 } from './github-evidence.mjs';
@@ -1054,9 +1055,19 @@ export async function evidencePlan(api, candidate, policy) {
   let continuation, partialRenderContinuation, acknowledgedBackend, readinessRenderContinuation;
   const historicalReconciliations = [];
   const priorFailedRuns = [];
-  let prospectiveHistoricalRelease, exactHistoricalReconciliation;
+  let prospectiveHistoricalRelease;
+  // Exact, read-only qualification may carry these original execution facts
+  // without granting the old candidate's continuation. All other runs, and
+  // every production-purpose request, still use the normal history rules.
+  const exactHistoricalReconciliation = candidate.exactSchemaQualification !== undefined ?
+    await reconcileExactSchemaHistory(api, candidate, async id => {
+      const run = runs.find(r => String(r.id) === id && r.run_number < current.run_number);
+      if (!run || run.run_attempt !== 1) return null;
+      return { run, attempt: 1, production: await releaseProductionJob(api, run, 1) };
+    }, (run, attempt) => auditArtifact(api, run, attempt)) : null;
   for (const run of runs.filter(r => r.id !== current.id &&
     r.run_number > (latestObserved?.run_number ?? 0))) {
+    if (exactHistoricalReconciliation && exactSchemaHistoryRunIds.includes(String(run.id))) continue;
     // A failed prior run may have submitted a request whose history is not visible
     // yet. Classify it from authenticated execution evidence only: a positively
     // unexecuted mutation stage or a complete audit proving no mutation-capable
@@ -1067,11 +1078,6 @@ export async function evidencePlan(api, candidate, policy) {
       // Qualification-only success is already authenticated above. Preserve it
       // as a successful check with no deployment, not as a failed run/predecessor.
       if (past?.conclusion === 'success' && production.conclusion === 'skipped') continue;
-      if (isExactSchemaIncident(candidate, run.id)) {
-        exactHistoricalReconciliation = await reconcileExactSchemaIncident(api, candidate, past, attempt, production,
-          () => auditArtifact(api, run, attempt));
-        continue;
-      }
       if (candidate.prospectiveRecovery && String(run.id) === prospectiveRecovery.incompleteReleaseRunId) {
         const incident = candidate.prospectiveRecovery.boundary.historicalIncident;
         validatePinnedHistoricalIncidentEvidence(incident);
@@ -1197,8 +1203,6 @@ export async function evidencePlan(api, candidate, policy) {
   requireThat(candidate.memberRelease === undefined || memberReleases.length === 0,
     'MEMBER_RELEASE_ALREADY_DEPLOYED');
   requireThat(candidate.memberRelease === undefined || continuation, 'MEMBER_CONTINUATION_EVIDENCE_REQUIRED');
-  requireThat(candidate.exactSchemaQualification === undefined || exactHistoricalReconciliation,
-    'EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED');
   return { policySha256: candidate.policySha256, verifiedReleases, priorFailedRuns,
     ...(exactHistoricalReconciliation ? { exactHistoricalReconciliation } : {}),
     ...(prospectiveHistoricalRelease ? { prospectiveHistoricalRelease } : {}),
@@ -2098,7 +2102,8 @@ export async function main(env, options = {}) {
     await validateCandidateProvenance(api, q);
     const plan = await evidencePlan(api, q, policy);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
-      options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation, options.now) : null;
+      options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
+      verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;
     const schemaProof = !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
