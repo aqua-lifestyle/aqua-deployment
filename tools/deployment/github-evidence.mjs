@@ -38,15 +38,27 @@ const schemaPaths = [...schemaPins.migrationFiles, ...schemaPins.holdSources,
 
 // Never check out or execute application code to inspect definitions.
 export function gitSourceDigest(directory, sha, path) {
-  check(typeof directory === 'string' && /^[a-f0-9]{40}$/.test(sha) &&
-    (approvedInventory.sources.some(s => s.path === path) || path === 'tools/deployment/mandatory-security-tests.json' ||
-      schemaPaths.includes(path)),
+  check(approvedInventory.sources.some(s => s.path === path) || path === 'tools/deployment/mandatory-security-tests.json' ||
+    schemaPaths.includes(path),
   'APPROVED_SOURCE_PATH_REQUIRED');
+  return sha256(readGitBlob(directory, sha, path).bytes);
+}
+
+// Callers supply executor-owned paths. Read the inert blob from the pinned commit,
+// not the working tree, and preserve bytes without Git checkout filters.
+export function readGitBlob(directory, sha, path) {
+  check(typeof directory === 'string' && /^[a-f0-9]{40}$/.test(sha) &&
+    typeof path === 'string' && /^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/.test(path) &&
+    !path.split('/').some(part => part === '..' || part === '.'), 'APPROVED_SOURCE_PATH_REQUIRED');
   try {
     const entry = execFileSync('git', ['-C', directory, 'ls-tree', '-z', sha, '--', path], { encoding: 'utf8', maxBuffer: 4096 });
-    check(/^100(?:644|755) blob [a-f0-9]{40}\t/.test(entry) &&
+    const match = /^100(?:644|755) blob ([a-f0-9]{40})\t/.exec(entry);
+    check(match &&
       entry.slice(entry.indexOf('\t') + 1) === path + '\0', 'MANDATORY_SOURCE_NOT_REGULAR');
-    return sha256(execFileSync('git', ['-C', directory, 'show', `${sha}:${path}`], { maxBuffer: 2 * 1024 * 1024 }));
+    const bytes = execFileSync('git', ['-C', directory, 'cat-file', 'blob', match[1]], { maxBuffer: 2 * 1024 * 1024 });
+    const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    check(blobSha === match[1], 'MANDATORY_SOURCE_BLOB_MISMATCH');
+    return { blobSha, bytes };
   } catch (error) {
     if (error instanceof GitHubEvidenceDenied) throw error;
     throw new GitHubEvidenceDenied('MANDATORY_SOURCE_UNAVAILABLE');
@@ -170,11 +182,15 @@ export function createGitHubAdmission(qualified, policy, evidence, now = Date.no
     ['repository', 'sha', 'ciRunId', 'ciRunAttempt', 'policySha256'].every(k => evidence[k] === qualified[k]),
   'ADMISSION_EVIDENCE_MISMATCH');
   const evidenceSha256 = objectDigest(evidence);
+  check(qualified.exactSchemaQualification === undefined ? evidence.exactSchemaEvidence === undefined :
+    qualified.qualificationOnly === true && evidence.exactSchemaEvidence?.mode === qualified.exactSchemaQualification,
+  'ADMISSION_EXACT_SCHEMA_PURPOSE_MISMATCH');
   const binding = Object.fromEntries([...receiptBindings,
     ...(qualified.memberRelease !== undefined ? ['memberRelease'] : []),
     ...(qualified.frontendRelease !== undefined ? ['frontendRelease'] : []),
     ...(qualified.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
-    ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : [])].map(k => [k, qualified[k]]));
+    ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : []),
+    ...(qualified.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : [])].map(k => [k, qualified[k]]));
   check(receiptBindings.every(k => binding[k] !== undefined), 'ADMISSION_BINDING_INCOMPLETE');
   const expiry = Math.min(time + policy.authorization.maxAdmissionAgeSeconds * 1000,
     Date.parse(evidence.completedAt) + policy.authorization.maxCiAgeSeconds * 1000);

@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       release_mode:
-        description: Full cutover, pinned schema-54 member pair, post-Normal frontend-only, ordinary backend successor, or combined backend+frontend successor
+        description: Full cutover, member/frontend/backend successor, or exact AQGreen schema evidence qualification only
         required: false
         type: choice
         default: full
@@ -28,6 +28,7 @@ on:
           - post-normal-frontend-v1
           - post-normal-backend-v1
           - post-normal-backend-frontend-v1
+          - aqgreen-m58-m60-qualification-v1
       prospective_mode:
         description: None, capture a read-only baseline, or authorize the pinned prospective release
         required: false

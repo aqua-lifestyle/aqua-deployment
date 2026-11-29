@@ -523,7 +523,19 @@ export function isReconciledHistoricalRun(runId) {
     reconciledTargetFailureRunId, interruptedSuccessorRunId, failedSuccessorRenderRunId].includes(String(runId));
 }
 
+// These two checks establish execution facts, not whether a new run can continue.
+export function validateSuccessorEffectContext(run, attempt, production) {
+  check([interruptedSuccessorRunId, failedSuccessorRenderRunId].includes(String(run?.id)),
+    'SUCCESSOR_EFFECT_RUN_NOT_RECOGNIZED');
+  return historicalContext(run, attempt, production);
+}
+
 export function validateHistoricalContext(run, attempt, production, candidate, targets) {
+  check(candidate && targets, 'HISTORICAL_CONTINUATION_CONTEXT_REQUIRED');
+  return historicalContext(run, attempt, production, candidate, targets);
+}
+
+function historicalContext(run, attempt, production, candidate, targets) {
   if (String(run.id) === failedSuccessorRenderRunId) {
     const r = validateFailedSuccessorRenderRecord(), x = r.run, s = r.source;
     check(run.id === Number(x.id) && run.run_number === x.number && run.run_attempt === 1 && attempt === 1 &&
@@ -542,6 +554,7 @@ export function validateHistoricalContext(run, attempt, production, candidate, t
         'Revalidate policy, provenance, providers and recovery before automatic deployment' &&
         step.conclusion === 'failure').length === 1,
     'SUCCESSOR_RENDER_ORIGINAL_EXECUTION_CHANGED');
+    if (candidate === undefined) return x;
     check(candidate.qualificationOnly === false && candidate.memberRelease === undefined &&
       candidate.frontendRelease === undefined && candidate.backendSuccessor === s.backendSuccessor &&
       candidate.combinedRelease === s.combinedRelease && candidate.sha === s.sha &&
@@ -575,6 +588,7 @@ export function validateHistoricalContext(run, attempt, production, candidate, t
         'Revalidate policy, provenance, providers and recovery before automatic deployment' &&
         step.conclusion === 'failure').length === 1,
     'INTERRUPTED_SUCCESSOR_EXECUTION_CHANGED');
+    if (candidate === undefined) return o;
     check(candidate.qualificationOnly === false && candidate.memberRelease === undefined &&
       candidate.frontendRelease === undefined && candidate.backendSuccessor === s.backendSuccessor &&
       candidate.combinedRelease === s.combinedRelease && candidate.sha === s.sha &&

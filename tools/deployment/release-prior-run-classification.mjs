@@ -45,6 +45,7 @@ const positiveAttempt = value => Number.isSafeInteger(value) && value > 0;
 // producing revision. These are code fingerprints, never run-ID exceptions.
 const workflowDigests = new Set([
   sha256(readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url))),
+  '0af8aff1b320bec103517226ce906a83b6a085b6c5fdb41b2566df0bf2c2067d', // pre-M58 qualification workflow
   // The previously reviewed production workflow, now superseded only by the
   // reviewed helper build steps; retain its historical producer identity.
   'f6ba04f14306641249e2c503e3c21e40d0900e8e28f39f5792a1744a213d3254',
@@ -56,6 +57,7 @@ const workflowDigests = new Set([
 ]);
 const controllerDigests = new Set([
   sha256(readFileSync(new URL('./release-control.mjs', import.meta.url))),
+  'd038fdc59d56aa24065677da30b630aa0aedcbe624d647500657689c8c2833c7', // pre-M58 qualification controller
   // Reviewed verified-hold producer; mutation write-ahead ordering retained.
   'f5135863277b22f856d77ab0d277422bb618b2e261d87d30e1d86d49798c258c',
   // Reviewed one-time D10 binding producer; write-ahead ordering is unchanged.

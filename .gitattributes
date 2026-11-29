@@ -1,0 +1,2 @@
+# Preserve generated SQL bytes, including the BOM and final blank line.
+tools/deployment/sql/aqgreen-m58-m60/*.sql -text whitespace=-blank-at-eof
