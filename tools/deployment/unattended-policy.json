@@ -16,8 +16,8 @@
         "id": 307076734
       }
     ],
-    "inventorySourceCommit": "1421ef639849265d1d6e23292417ab8107d5add4",
-    "inventorySha256": "2bedab20a4fe26c07a8ca027a52dfb2d3db60e21ee69f627775f6efe928a7239",
+    "inventorySourceCommit": "149b145cff38e7fb8a78d2a56d4d7b1474ec70dd",
+    "inventorySha256": "b3e2c47c6140c9afe91f56d1cc3d21fdd016a308b0ad5b705c2c7505eadffc0c",
     "maxCiAgeSeconds": 86400,
     "maxAdmissionAgeSeconds": 3600
   },
