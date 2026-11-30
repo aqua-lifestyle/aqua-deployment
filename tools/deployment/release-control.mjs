@@ -7,7 +7,9 @@ import { approvedRecoveryReadback, legacyRecoveryPair, validateFirstReleaseRecov
 import { AttestationDenied, verifyPrototypeAttestation } from './authorization-attestation.mjs';
 import { VercelSourceDenied, approvedPublicInputs, prepareFrontend, validateFrontendProof, fileDeploymentBody,
   validateFileDeployment, validateFileDeploymentSource, verifyObservedFileDeployment } from './vercel-source.mjs';
-import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
+import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protectedReceiverReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
+import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, validateReceiverBuild,
+  validateReceiverPurpose, validateReceiverReceipt, deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
 import { frontendReleaseMode, frontendReleaseRecordDigest, frontendSuccessorCandidateSha,
   validateFrontendSuccessorIdentity } from './aqgreen-frontend-source-successor.mjs';
 import { FrontendReleaseDenied, deployFrontendRelease, validateFrontendReceipt } from './frontend-release.mjs';
@@ -206,7 +208,7 @@ export function validateDispatchInputs(inputs) {
   const mode = Object.hasOwn(inputs, 'qualification_only') ? inputs.qualification_only : false;
   requireThat([true, false, 'true', 'false'].includes(mode), 'EXECUTOR_INPUT_INVALID');
   const releaseMode = Object.hasOwn(inputs, 'release_mode') ? inputs.release_mode : 'full';
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode]
       .includes(releaseMode) &&
     (releaseMode !== memberPolicy.mode || inputs.sha === memberPolicy.frontendSha),
   'EXECUTOR_INPUT_INVALID');
@@ -214,6 +216,8 @@ export function validateDispatchInputs(inputs) {
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode), 'EXECUTOR_INPUT_INVALID');
   if (releaseMode === exactSchemaMode) requireThat((mode === true || mode === 'true') && prospectiveMode === 'none' &&
     inputs.sha === exactSchemaSha && inputs.ci_run_id === exactSchemaCiRun, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
+  if (releaseMode === receiverReleaseMode) requireThat((mode === false || mode === 'false') &&
+    prospectiveMode === 'none' && inputs.sha === receiverSourceSha, 'RECEIVER_RELEASE_SCOPE_REQUIRED');
   if (prospectiveMode === 'capture-baseline') requireThat((mode === true || mode === 'true') &&
     !inputs.recovery_baseline_run_id && !inputs.recovery_baseline_sha256, 'EXECUTOR_INPUT_INVALID');
   else if (prospectiveMode === 'authorize') requireThat((mode === false || mode === 'false') &&
@@ -290,7 +294,7 @@ export async function loadProspectiveRecovery(api, inputs, qualified, releaseRun
 export function freezeCandidate(qualified, env, policy = standingPolicy, qualificationOnly = false,
   releaseMode = 'full', prospectiveMode = 'none') {
   requireThat(typeof qualificationOnly === 'boolean', 'EXECUTOR_INPUT_INVALID');
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode]
     .includes(releaseMode), 'EXECUTOR_INPUT_INVALID');
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode) &&
     (prospectiveMode === 'none' || qualified.sha === prospectiveRecovery.targetSha && releaseMode === 'full'),
@@ -305,6 +309,7 @@ export function freezeCandidate(qualified, env, policy = standingPolicy, qualifi
   'RELEASE_CONTEXT_UNVERIFIABLE');
   const candidate = { ...qualified, version: external ? 4 : 3, qualificationOnly,
     ...(releaseMode === exactSchemaMode ? { exactSchemaQualification: exactSchemaMode } : {}),
+    ...(releaseMode === receiverReleaseMode ? { receiverDeployment: receiverReleaseMode } : {}),
     ...(prospectiveMode !== 'none' ? { prospectiveMode } : {}),
     ...(releaseMode === memberPolicy.mode ? { memberRelease: memberPolicyDigest } : {}),
     ...(releaseMode === frontendReleaseMode ?
@@ -328,6 +333,7 @@ function validateReleaseIdentity(identity) {
     Object.entries(targetIdentity).every(([key, value]) => identity[key] === value),
   'RELEASE_IDENTITY_UNVERIFIABLE');
   if (identity.exactSchemaQualification !== undefined) validateExactSchemaPurpose(identity);
+  if (identity.receiverDeployment !== undefined) validateReceiverPurpose(identity);
   if (identity.memberRelease !== undefined) validateMemberIdentity(identity);
   if (identity.frontendRelease !== undefined) validateFrontendSuccessorIdentity(identity);
   if (identity.backendSuccessor !== undefined) validateBackendSuccessorIdentity(identity);
@@ -345,7 +351,8 @@ export function releaseKey(identity) {
       ...(identity.frontendRelease !== undefined ? ['frontendRelease'] : []),
       ...(identity.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
       ...(identity.combinedRelease !== undefined ? ['combinedRelease'] : []),
-      ...(identity.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : [])]
+      ...(identity.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : []),
+      ...(identity.receiverDeployment !== undefined ? ['receiverDeployment'] : [])]
       .map(key => [key, identity[key]]))).digest('hex');
 }
 
@@ -357,7 +364,8 @@ export function verifyCandidate(candidate, qualified, archive, trustedArchive) {
     candidate.frontendRelease === qualified.frontendRelease &&
     candidate.backendSuccessor === qualified.backendSuccessor &&
     candidate.combinedRelease === qualified.combinedRelease &&
-    candidate.exactSchemaQualification === qualified.exactSchemaQualification, 'CANDIDATE_PURPOSE_MISMATCH');
+    candidate.exactSchemaQualification === qualified.exactSchemaQualification &&
+    candidate.receiverDeployment === qualified.receiverDeployment, 'CANDIDATE_PURPOSE_MISMATCH');
   for (const key of releaseIdentityFields)
     requireThat(candidate[key] === qualified[key], 'CANDIDATE_PROVENANCE_MISMATCH');
   requireThat(candidate.sourceSha256 === createHash('sha256').update(archive).digest('hex'),
@@ -555,6 +563,7 @@ export function validateHealth(response, sha) {
 // No configurable provider URL, response bodies, request headers or raw errors are logged.
 // POSTs are never automatically retried: a lost response requires provider reconciliation.
 export function clients(env, fetcher = fetch, reportGitHubRead = row => console.error(JSON.stringify(row))) {
+  const receiverModeEnabled = env.AQGREEN_RECEIVER_MODE === receiverReleaseMode;
   const evidenceToken = () => {
     requireThat(typeof env.AQGREEN_EVIDENCE_READ_TOKEN === 'string' &&
       env.AQGREEN_EVIDENCE_READ_TOKEN.trim().length > 0, 'GITHUB_EVIDENCE_READ_CREDENTIAL_REQUIRED');
@@ -691,12 +700,19 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
         else if (body === undefined)
           requireThat(Object.hasOwn(cleanStartRuntimeSettings, key) ||
             Object.hasOwn(memberRuntimeSettings, key) ||
-            backendSuccessorReadKeys.includes(key), 'SECRET_BEARING_RENDER_READ_FORBIDDEN');
+            backendSuccessorReadKeys.includes(key) || receiverModeEnabled && receiverWriteKeys.includes(key),
+          'SECRET_BEARING_RENDER_READ_FORBIDDEN');
         else
-          requireThat(backendSuccessorWriteKeys.includes(key), 'RENDER_ENV_WRITE_FORBIDDEN');
+          requireThat(backendSuccessorWriteKeys.includes(key) || receiverModeEnabled && receiverWriteKeys.includes(key),
+            'RENDER_ENV_WRITE_FORBIDDEN');
       }
       return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
-        body !== undefined && key !== undefined && backendSuccessorWriteKeys.includes(key) ? 'PUT' : undefined);
+        body !== undefined && key !== undefined && (backendSuccessorWriteKeys.includes(key) ||
+          receiverModeEnabled && receiverWriteKeys.includes(key)) ? 'PUT' : undefined);
+    },
+    receiverReadiness: async (sha, assemblySha256) => {
+      try { return await protectedReceiverReadiness(env, sha, assemblySha256, fetcher); }
+      catch { throw new ReleaseFailure('PROTECTED_RUNTIME_READINESS_FAILED'); }
     },
     vercel: (route, body) => {
       if (route.includes('/env?')) requireThat(body === undefined &&
@@ -831,7 +847,8 @@ export function createAuditWriter(identity, emit) {
       ...(identity.frontendRelease !== undefined ? { frontendRelease: identity.frontendRelease } : {}),
       ...(identity.backendSuccessor !== undefined ? { backendSuccessor: identity.backendSuccessor } : {}),
       ...(identity.combinedRelease !== undefined ? { combinedRelease: identity.combinedRelease } : {}),
-      ...(identity.exactSchemaQualification !== undefined ? { exactSchemaQualification: identity.exactSchemaQualification } : {}), ...known });
+      ...(identity.exactSchemaQualification !== undefined ? { exactSchemaQualification: identity.exactSchemaQualification } : {}),
+      ...(identity.receiverDeployment !== undefined ? { receiverDeployment: identity.receiverDeployment } : {}), ...known });
   };
 }
 
@@ -948,18 +965,21 @@ function validateReleaseRun(run) {
 async function releaseProductionJob(api, run, attempt) {
   const page = await releaseApi(api)(`/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100`);
   const jobs = page.jobs;
-  requireThat(page.total_count === jobs?.length && [3, 4].includes(jobs.length) &&
+  requireThat(page.total_count === jobs?.length && [3, 4, 5].includes(jobs.length) &&
     new Set(jobs.map(j => j.name)).size === jobs.length &&
     jobs.every(j => j.run_id === run.id && j.run_attempt === attempt && j.status === 'completed'),
   'PRIOR_RELEASE_EXECUTION_UNVERIFIABLE');
   const candidate = jobs.find(j => j.name === 'Qualify immutable source candidate');
   const admission = jobs.find(j => [admissionJobName, 'Verify independent authorization before provider access'].includes(j.name));
   const baseline = jobs.find(j => j.name === 'Capture prospective provider baseline');
+  const receiverBuild = jobs.find(j => j.name === 'Build pinned M57-M60 receiver assembly');
   const production = jobs.find(j => ['Unattended recovery release', 'Authorized recovery release'].includes(j.name));
   requireThat(candidate && admission && production && (jobs.length === 3 || baseline) &&
+    (receiverBuild === undefined || receiverBuild.status === 'completed' &&
+      ['success', 'skipped'].includes(receiverBuild.conclusion)) &&
     (production.conclusion !== 'success' || (candidate.conclusion === 'success' && admission.conclusion === 'success')),
     'PRIOR_RELEASE_EXECUTION_UNVERIFIABLE');
-  return production;
+  return { ...production, receiverBuildConclusion: receiverBuild?.conclusion };
 }
 
 export async function evidencePlan(api, candidate, policy) {
@@ -1003,7 +1023,7 @@ export async function evidencePlan(api, candidate, policy) {
         // positive evidence of no deployment, never a VERIFIED predecessor.
         if (production.conclusion === 'skipped') continue;
         requireThat(production.conclusion === 'success', 'RELEASE_SUCCESS_WITHOUT_VERIFICATION');
-        successful.push(past); break;
+        successful.push({ ...past, receiverBuildConclusion: production.receiverBuildConclusion }); break;
       }
     }
   }
@@ -1015,7 +1035,7 @@ export async function evidencePlan(api, candidate, policy) {
   // no portable ticket: authenticate every completed release's immutable audit.
   // Deleted history, expired evidence or a previously deployed SHA denies even
   // when the caller supplies another CI run/attempt or dispatches a fresh run.
-  const verifiedReleases = [], memberReleases = [], frontendReleases = [], frontendReconciliations = [],
+  const verifiedReleases = [], receiverReleases = [], memberReleases = [], frontendReleases = [], frontendReconciliations = [],
     backendReleases = [], combinedReleases = [];
   for (const past of successful) {
     const descriptor = await auditArtifact(api, past, past.run_attempt);
@@ -1042,6 +1062,24 @@ export async function evidencePlan(api, candidate, policy) {
       frontendReleases.push(receipt);
       continue;
     }
+    if (rows[0]?.receiverDeployment !== undefined) {
+      requireThat(past.receiverBuildConclusion === 'success', 'RECEIVER_BUILD_EVIDENCE_REQUIRED');
+      const historicalPolicy = rows[0]?.policySha256 !== candidate.policySha256 ?
+        await authenticateHistoricalPolicy(api, descriptor, rows[0]?.policySha256) : undefined;
+      for (const row of rows) validateReleaseIdentity(row);
+      requireThat(rows.every(row => releaseIdentityFields.every(key => row[key] === rows[0][key])) &&
+        rows.every(row => row.releaseRunId === descriptor.runId && row.releaseRunAttempt === descriptor.runAttempt &&
+          (row.policySha256 === candidate.policySha256 || authenticatedHistoricalPolicies.has(historicalPolicy) &&
+            historicalPolicy.executorSha === descriptor.sha && row.policySha256 === historicalPolicy.policySha256)),
+      'RECEIVER_AUDIT_PROVENANCE_MISMATCH');
+      const receipt = validateReceiverReceipt(rows, descriptor, releaseIdentityFields);
+      requireThat(receipt.sourceSha !== candidate.sha, 'SOURCE_ALREADY_VERIFIED');
+      receiverReleases.push({ ...descriptor, sourceSha: receipt.sourceSha,
+        assemblySha256: receipt.assemblySha256, renderDeployId: receipt.renderDeployId,
+        receiptSha256: sha256(Buffer.from(JSON.stringify(rows))) });
+      continue;
+    }
+    requireThat(past.receiverBuildConclusion !== 'success', 'RECEIVER_AUDIT_REQUIRED');
     latest ??= past;
     const historicalPolicy = rows[0]?.policySha256 !== candidate.policySha256 ?
       await authenticateHistoricalPolicy(api, descriptor, rows[0]?.policySha256) : undefined;
@@ -1203,7 +1241,9 @@ export async function evidencePlan(api, candidate, policy) {
   requireThat(candidate.memberRelease === undefined || memberReleases.length === 0,
     'MEMBER_RELEASE_ALREADY_DEPLOYED');
   requireThat(candidate.memberRelease === undefined || continuation, 'MEMBER_CONTINUATION_EVIDENCE_REQUIRED');
+  requireThat(receiverReleases.every(receipt => receipt.sourceSha !== candidate.sha), 'SOURCE_ALREADY_VERIFIED');
   return { policySha256: candidate.policySha256, verifiedReleases, priorFailedRuns,
+    ...(receiverReleases.length ? { receiverReleases } : {}),
     ...(exactHistoricalReconciliation ? { exactHistoricalReconciliation } : {}),
     ...(prospectiveHistoricalRelease ? { prospectiveHistoricalRelease } : {}),
     ...(partialRenderContinuation ? { partialRenderContinuation } : {}),
@@ -1373,6 +1413,11 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   requireThat(plan && plan.policySha256 === qualified.policySha256, 'FROZEN_EVIDENCE_PLAN_REQUIRED');
   requireThat(objectDigest(await evidencePlan(api, qualified, policy)) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
+  if (qualified.receiverDeployment !== undefined) {
+    validateReceiverBuild(options.receiverBuild, qualified);
+    return deployReceiver(api, qualified, options.receiverBuild, report, { ...options, guard, targets,
+      deploymentHistory, waitFor, validateHealth });
+  }
   if (qualified.memberRelease !== undefined) {
     return deployMemberRelease(api, qualified, report, { ...options, guard, targets,
       validateRender, validateVercel, validateHealth, deploymentHistory, waitFor, releaseKey,
@@ -1955,7 +2000,9 @@ export async function requireDeploymentAttestation(authorization, qualified, { r
 
 export async function validateAdmissionJob(api, qualified) {
   const page = await api.executor(`/actions/runs/${qualified.releaseRunId}/attempts/${qualified.releaseRunAttempt}/jobs?per_page=100`);
-  requireThat(page.total_count === page.jobs?.length && [3, 4].includes(page.jobs.length) &&
+  const receiverMode = qualified.receiverDeployment !== undefined;
+  requireThat(page.total_count === page.jobs?.length &&
+    (receiverMode ? page.jobs.length === 5 : [3, 4, 5].includes(page.jobs.length)) &&
     new Set(page.jobs.map(job => job.name)).size === page.jobs.length &&
     page.jobs.every(job => job.run_id === Number(qualified.releaseRunId) &&
       job.run_attempt === qualified.releaseRunAttempt), 'ADMISSION_JOB_EVIDENCE_UNVERIFIABLE');
@@ -1963,9 +2010,14 @@ export async function validateAdmissionJob(api, qualified) {
   const admission = page.jobs.find(job => job.name === admissionJobName);
   const production = page.jobs.find(job => job.name === 'Unattended recovery release');
   const baseline = page.jobs.find(job => job.name === 'Capture prospective provider baseline');
+  const receiverBuild = page.jobs.find(job => job.name === 'Build pinned M57-M60 receiver assembly');
   requireThat(candidate?.status === 'completed' && candidate.conclusion === 'success' &&
     admission?.status === 'completed' && admission.conclusion === 'success' &&
-    (page.jobs.length === 3 || baseline?.status === 'completed' && baseline.conclusion === 'skipped') &&
+    (receiverMode ? baseline?.status === 'completed' && baseline.conclusion === 'skipped' :
+      page.jobs.length === 3 || baseline?.status === 'completed' && baseline.conclusion === 'skipped') &&
+    (receiverMode
+      ? receiverBuild?.status === 'completed' && receiverBuild.conclusion === 'success'
+      : receiverBuild === undefined || receiverBuild.status === 'completed' && receiverBuild.conclusion === 'skipped') &&
     production?.status === 'in_progress', 'ADMISSION_JOB_NOT_SUCCESSFUL');
 }
 
@@ -2038,6 +2090,7 @@ export async function main(env, options = {}) {
       JSON.stringify(prospectiveProof) + '\n', { flag: 'wx', mode: 0o600 });
     appendFileSync(env.GITHUB_OUTPUT, `sha=${q.sha}\nqualification_only=${q.qualificationOnly}\n`);
     appendFileSync(env.GITHUB_OUTPUT, `prospective_mode=${q.prospectiveMode ?? 'none'}\n`);
+    appendFileSync(env.GITHUB_OUTPUT, `release_mode=${dispatchInputs.releaseMode ?? 'full'}\n`);
     return;
   }
   if (mode === 'capture-baseline') {
@@ -2141,6 +2194,7 @@ export async function main(env, options = {}) {
     readSourceDigest: readSource, now: options.now,
     schemaReadback: options.schemaReadback,
     recoveryReadback: options.recoveryReadback,
+    receiverBuild: q.receiverDeployment !== undefined ? JSON.parse(readFileSync(env.RECEIVER_BUILD_FILE, 'utf8')) : undefined,
     ...options.deploymentOptions, frontendArchive: trustedSourceArchive,
     baselineRows: plan.baseline ? readAuditFile(env.BASELINE_RECEIPT_FILE) : undefined,
     receiptRows: plan.resume ? plan.resumeChain.flatMap(d => readAuditFile(plan.resumeChain.length === 1 ?
@@ -2155,7 +2209,7 @@ export function safeReleaseFailureCode(error) {
     error instanceof HistoricalReconciliationDenied || error instanceof PriorRunNotRecognized ||
     error instanceof ReadinessReleaseDenied || error instanceof ProspectiveBaselineDenied ||
     error instanceof FrontendReleaseDenied || error instanceof FailedFrontendReleaseDenied ||
-    error instanceof BackendSuccessorReleaseDenied) ?
+    error instanceof BackendSuccessorReleaseDenied || error instanceof ReceiverReleaseDenied) ?
     error.message : 'UNEXPECTED_RELEASE_ERROR';
 }
 

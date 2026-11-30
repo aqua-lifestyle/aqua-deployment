@@ -190,7 +190,8 @@ export function createGitHubAdmission(qualified, policy, evidence, now = Date.no
     ...(qualified.frontendRelease !== undefined ? ['frontendRelease'] : []),
     ...(qualified.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
     ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : []),
-    ...(qualified.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : [])].map(k => [k, qualified[k]]));
+    ...(qualified.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : []),
+    ...(qualified.receiverDeployment !== undefined ? ['receiverDeployment'] : [])].map(k => [k, qualified[k]]));
   check(receiptBindings.every(k => binding[k] !== undefined), 'ADMISSION_BINDING_INCOMPLETE');
   const expiry = Math.min(time + policy.authorization.maxAdmissionAgeSeconds * 1000,
     Date.parse(evidence.completedAt) + policy.authorization.maxCiAgeSeconds * 1000);

@@ -1,0 +1,200 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { clients, validateAdmissionJob, validateDispatchInputs, validateHealth } from './release-control.mjs';
+import { receiverReleaseMode, receiverSettings, receiverSourceSha, validateReceiverBuild,
+  validateReceiverHealth, validateReceiverReadiness, validateReceiverReceipt, deployReceiver } from './receiver-release.mjs';
+import { targets } from './release-control.mjs';
+import { createGitHubAdmission } from './github-evidence.mjs';
+
+const digest = 'a'.repeat(64);
+const identity = () => ({ receiverDeployment: receiverReleaseMode, qualificationOnly: false,
+  sha: receiverSourceSha, releaseRunAttempt: 1 });
+const build = () => ({ sourceSha: receiverSourceSha, artifact: 'M57-M60', assemblySha256: digest });
+const readiness = (edit = {}) => ({ status: 200, body: { contract: 'aqua.yoco-receipt-readiness', version: 1,
+  status: 'Ready', buildId: receiverSourceSha, mode: 'M57-M60', receiverAssemblySha256: digest,
+  appliedMigrationCount: 57, receiptStore: 'ReadVerifiedAndWritable', restrictedOperations: 'ReceiptOnly', ...edit } });
+const health = (receiver = 'M57-M60', edit = {}, revision = receiverSourceSha) => ({ status: 200, receiver, body: { status: 'Healthy',
+  buildId: revision, environment: 'Production', databaseStatus: 'Healthy', redisStatus: 'Healthy',
+  dataProtectionKeyStoreStatus: 'Healthy', paymentAvailability: 'Held', ...edit }, recovery: null });
+
+function fixture({ failHealth = false, failReadiness = false, preDeployCommand = '' } = {}) {
+  const baseline = { id: 'dep-old', status: 'live', commit: { id: '1'.repeat(40) } };
+  const next = { id: 'dep-receiver', status: 'live', commit: { id: receiverSourceSha } };
+  const vars = new Map(Object.entries(receiverSettings).map(([key, value]) => [key, 'old']));
+  const calls = [], audit = [];
+  let healthCalls = 0;
+  const api = {
+    render: async (route, body) => {
+      calls.push(['render', route, body]);
+      if (route === `/services/${targets.render.id}`) return { id: targets.render.id, name: targets.render.name,
+        repo: `https://github.com/${targets.repository}.git`, branch: 'main', suspended: 'not_suspended',
+        autoDeployTrigger: 'off', autoDeploy: 'no',
+        serviceDetails: { runtime: 'docker', healthCheckPath: '/api/health', envSpecificDetails: {
+          dockerContext: '.', dockerfilePath: './docker/api/Dockerfile', preDeployCommand, dockerCommand: '' } } };
+      const envPrefix = `/services/${targets.render.id}/env-vars/`;
+      if (route.startsWith(envPrefix)) {
+        const key = route.slice(envPrefix.length);
+        if (body) { vars.set(key, body.value); return { key, value: body.value }; }
+        return { key, value: vars.get(key) };
+      }
+      if (route.endsWith('/deploys') && body) { calls.push(['deploy']); return next; }
+      if (route.endsWith('/deploys/dep-receiver')) return next;
+      if (route.includes('/jobs')) throw Error('migration endpoint forbidden');
+      throw Error('unexpected Render route');
+    },
+    health: async () => ++healthCalls === 1 ? health('FullV2', {}, baseline.commit.id) :
+      failHealth ? health('FullV2', { paymentAvailability: 'Available' }) : health(),
+    receiverReadiness: async () => failReadiness ? readiness({ appliedMigrationCount: 58 }) : readiness()
+  };
+  const history = async () => calls.some(([kind]) => kind === 'deploy') ? [next, { ...baseline, status: 'deactivated' }] : [baseline];
+  return { api, calls, audit, vars, options: { targets, guard: async () => {}, deploymentHistory: history,
+    waitFor: async (read, select, good) => { const row = await read(); assert.equal(select(row), good); return row; },
+    validateHealth, evidencePlan: {}, now: () => Date.now() } };
+}
+
+test('receiver admission accepts only the approved application source and explicit artifact pin', () => {
+  const inputs = validateDispatchInputs({ sha: receiverSourceSha, ci_run_id: '46193211676',
+    ci_run_attempt: '1', release_mode: receiverReleaseMode, qualification_only: false });
+  assert.equal(inputs.releaseMode, receiverReleaseMode);
+  assert.throws(() => validateDispatchInputs({ ...inputs, sha: '0'.repeat(40) }));
+  assert.throws(() => validateDispatchInputs({ ...inputs, release_mode: receiverReleaseMode, sha: '0'.repeat(40) }));
+  assert.throws(() => validateReceiverBuild({ ...build(), sourceSha: '0'.repeat(40) }, identity()));
+  assert.throws(() => validateReceiverBuild({ ...build(), artifact: 'FullV2' }, identity()));
+  assert.throws(() => validateReceiverBuild({ ...build(), assemblySha256: 'not-a-hash' }, identity()));
+});
+
+test('the purpose-bound admission receipt includes the receiver-only mode', () => {
+  const q = { ...identity(), repository: targets.repository, ciRunId: '123', ciRunAttempt: 1,
+    executorRepository: 'aqua-lifestyle/aqua-deployment', executorSha: '2'.repeat(40),
+    releaseRunId: '456', releaseRunAttempt: 1, policySha256: '3'.repeat(64),
+    environment: targets.environment, profile: targets.profile, renderServiceId: targets.render.id,
+    vercelProjectId: targets.vercel.id, vercelTeamId: targets.vercel.teamId };
+  const policy = { authorization: { inventorySha256: '4'.repeat(64), maxAdmissionAgeSeconds: 3600,
+    maxCiAgeSeconds: 86400 } };
+  const evidence = { mode: 'github-evidence-v1', inventorySha256: policy.authorization.inventorySha256,
+    repository: q.repository, sha: q.sha, ciRunId: q.ciRunId, ciRunAttempt: q.ciRunAttempt,
+    policySha256: q.policySha256, completedAt: new Date(Date.now() - 1000).toISOString() };
+  const receipt = createGitHubAdmission(q, policy, evidence);
+  assert.equal(receipt.receiverDeployment, receiverReleaseMode);
+});
+
+test('admission requires the exact receiver build job and accepts the skipped job for existing releases', async () => {
+  const make = (receiver = true) => ['Qualify immutable source candidate', 'Capture prospective provider baseline',
+    'Verify approved GitHub evidence before provider access', 'Build pinned M57-M60 receiver assembly',
+    'Unattended recovery release'].map((name, index) => ({ name,
+    run_id: 456, run_attempt: 1, status: index === 4 ? 'in_progress' : 'completed',
+    conclusion: index === 0 || index === 2 ? 'success' : index === 1 ? 'skipped' :
+      index === 3 ? receiver ? 'success' : 'skipped' : null }));
+  const check = (jobs, receiverMode) => validateAdmissionJob({ executor: async () => ({ total_count: jobs.length, jobs }) },
+    { releaseRunId: '456', releaseRunAttempt: 1, ...(receiverMode ? { receiverDeployment: receiverReleaseMode } : {}) });
+  await check(make(true), true);
+  await assert.rejects(check(make(false), true), /ADMISSION_JOB_NOT_SUCCESSFUL/);
+  await check(make(false), false);
+});
+
+test('successful receiver history is a distinct authenticated API-only receipt', () => {
+  const common = { ...identity(), executorSha: '2'.repeat(40), releaseRunId: '456', releaseRunAttempt: 1,
+    policySha256: '3'.repeat(64), receiverAssemblySha256: digest };
+  const rows = [
+    { ...common, phase: 'receiver-configuration-requesting', settings: receiverSettings },
+    { ...common, phase: 'receiver-configuration-staged', artifact: 'M57-M60' },
+    { ...common, phase: 'receiver-render-requesting', sourceSha: receiverSourceSha },
+    { ...common, phase: 'receiver-render-requested', renderDeployId: 'dep-receiver' },
+    { ...common, phase: 'receiver-verified', renderDeployId: 'dep-receiver', sourceSha: receiverSourceSha,
+      appliedMigrationCount: 57, restrictedOperations: 'ReceiptOnly', healthStatus: 'Healthy',
+      paymentAvailability: 'Held', readinessContract: 'aqua.yoco-receipt-readiness',
+      receiptStore: 'ReadVerifiedAndWritable', oldDeploymentStatus: 'deactivated',
+      drainedRenderDeployId: 'dep-old' }
+  ];
+  const descriptor = { runId: '456', runAttempt: 1, sha: common.executorSha };
+  assert.deepEqual(validateReceiverReceipt(rows, descriptor,
+    ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), {
+    sourceSha: receiverSourceSha, assemblySha256: digest, renderDeployId: 'dep-receiver' });
+  assert.throws(() => validateReceiverReceipt(rows.map((row, index) => index === 4 ?
+    { ...row, appliedMigrationCount: 58 } : row), descriptor,
+  ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), /RECEIVER_AUDIT_UNVERIFIABLE/);
+});
+
+test('unsupported provider configuration writes are rejected before any request', async () => {
+  let requests = 0;
+  const api = clients({ RENDER_API_KEY: 'test' }, async () => { requests++; throw Error('unexpected'); });
+  assert.throws(() => api.render(`/services/${targets.render.id}/env-vars/Yoco__WebhookSecret`, { value: 'x' }),
+    /RENDER_ENV_WRITE_FORBIDDEN/);
+  assert.equal(requests, 0);
+});
+
+test('receiver Render access is mode-gated and stays on the fixed non-secret key allowlist', async () => {
+  const calls = [];
+  const api = clients({ RENDER_API_KEY: 'test', AQGREEN_RECEIVER_MODE: receiverReleaseMode },
+    async (url, options) => { calls.push([url, options]); return new Response(JSON.stringify({ key: 'AQUA_API_ARTIFACT', value: 'M57-M60' })); });
+  await api.render(`/services/${targets.render.id}/env-vars/AQUA_API_ARTIFACT`, { value: 'M57-M60' });
+  assert.equal(calls[0][1].method, 'PUT');
+  assert.equal(new URL(calls[0][0]).pathname, `/v1/services/${targets.render.id}/env-vars/AQUA_API_ARTIFACT`);
+  assert.throws(() => api.render(`/services/${targets.render.id}/env-vars/Yoco__WebhookSecret`, { value: 'x' }),
+    /RENDER_ENV_WRITE_FORBIDDEN/);
+  assert.equal(calls.length, 1);
+});
+
+test('receiver deployment stages only held API config, runs no migration or frontend operation, and verifies drain', async () => {
+  const f = fixture();
+  await deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options);
+  for (const [key, value] of Object.entries(receiverSettings)) assert.equal(f.vars.get(key), value);
+  assert.equal(f.calls.filter(row => row[0] === 'deploy').length, 1);
+  assert.equal(f.calls.filter(row => row[0] === 'render' && row[1].includes('/jobs')).length, 0);
+  assert.equal(f.calls.some(row => row[0] === 'vercel' || row[0] === 'uploadVercel'), false);
+  const writes = f.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/'))
+    .map(row => row[1].split('/').at(-1));
+  assert.deepEqual(writes.sort(), Object.keys(receiverSettings).sort());
+  assert.equal(writes.some(key => key.startsWith('Yoco__') || key.includes('Receipt')), false);
+  assert.ok(f.audit.some(row => row.phase === 'receiver-verified' && row.appliedMigrationCount === 57 &&
+    row.restrictedOperations === 'ReceiptOnly'));
+});
+
+test('a configured pre-deploy migrator stops before config mutation or API deployment', async () => {
+  const f = fixture({ preDeployCommand: 'dotnet migrator/AqualLifeStyle.Migrator.dll' });
+  await assert.rejects(deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options),
+    /RECEIVER_RENDER_CONFIGURATION_UNVERIFIED/);
+  assert.equal(f.calls.some(row => row[0] === 'deploy'), false);
+  assert.equal(f.calls.some(row => row[0] === 'render' && row[2]), false);
+});
+
+test('failed health or authenticated readiness stops without retry, fallback, migration or frontend work', async () => {
+  for (const failure of [{ failHealth: true }, { failReadiness: true }]) {
+    const f = fixture(failure);
+    await assert.rejects(deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options));
+    assert.equal(f.calls.filter(row => row[0] === 'deploy').length, 1);
+    assert.equal(f.calls.filter(row => row[0] === 'render' && row[1].includes('/jobs')).length, 0);
+    assert.equal(f.calls.some(row => row[0] === 'vercel' || row[0] === 'uploadVercel'), false);
+  }
+});
+
+test('receiver health and readiness reject wrong assembly, unsupported migration history and non-ReceiptOnly state', () => {
+  assert.throws(() => validateReceiverHealth(health('FullV2'), receiverSourceSha));
+  assert.throws(() => validateReceiverReadiness(readiness({ receiverAssemblySha256: 'b'.repeat(64) }), receiverSourceSha, digest));
+  assert.throws(() => validateReceiverReadiness(readiness({ appliedMigrationCount: 60 }), receiverSourceSha, digest));
+  assert.throws(() => validateReceiverReadiness(readiness({ restrictedOperations: 'Normal' }), receiverSourceSha, digest));
+});
+
+test('existing release mode defaults and existing frontend/backend modes remain accepted', () => {
+  assert.equal(validateDispatchInputs({ sha: '2'.repeat(40), ci_run_id: '1', ci_run_attempt: '1' }).releaseMode, undefined);
+  assert.equal(validateDispatchInputs({ sha: '2'.repeat(40), ci_run_id: '1', ci_run_attempt: '1',
+    release_mode: 'post-normal-backend-v1' }).releaseMode, 'post-normal-backend-v1');
+  assert.equal(validateDispatchInputs({ sha: '2'.repeat(40), ci_run_id: '1', ci_run_attempt: '1',
+    release_mode: 'post-normal-backend-frontend-v1' }).releaseMode, 'post-normal-backend-frontend-v1');
+});
+
+test('workflow pins the receiver source mode to the isolated build and render-only production path', () => {
+  const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
+  assert.match(workflow, /- aqgreen-m57-m60-receiver-v1/);
+  assert.match(workflow, /name: Build pinned M57-M60 receiver assembly/);
+  assert.match(workflow, /--file "\$RUNNER_TEMP\/receiver-source\/docker\/api\/Dockerfile"/);
+  assert.match(workflow, /--build-arg AQUA_API_ARTIFACT=M57-M60/);
+  assert.match(workflow, /docker cp "\$container:\/out\/api\/AqualLifeStyle\.Web\.Host\.dll"/);
+  assert.match(workflow, /receiver-build-\$\{\{ needs\.candidate\.outputs\.sha \}\}/);
+  assert.match(workflow, /needs\.receiver-build\.result == 'success'/);
+  assert.match(workflow, /needs: \[candidate, admission\]/);
+  assert.match(workflow, /RECEIVER_BUILD_FILE: \$\{\{ runner\.temp \}\}\/admission\/receiver-build\.json/);
+  assert.match(workflow, /inputs\.release_mode != 'aqgreen-m57-m60-receiver-v1' && secrets\.VERCEL_TOKEN/);
+  assert.match(workflow, /RECEIVER_BUILD_FILE:/);
+});

@@ -434,6 +434,7 @@ test('baseline workflow separates baseline capture from owner-authorized product
     { name: 'Qualify immutable source candidate', status: 'completed', conclusion: 'success' },
     { name: 'Capture prospective provider baseline', status: 'completed', conclusion: 'skipped' },
     { name: admissionJobName, status: 'completed', conclusion: 'success' },
+    { name: 'Build pinned M57-M60 receiver assembly', status: 'completed', conclusion: 'skipped' },
     { name: 'Unattended recovery release', status: 'in_progress', conclusion: null }
   ].map((job, index) => ({ ...job, run_id: 5002, run_attempt: 1, id: 90 + index }));
   await validateAdmissionJob({ executor: async () => ({ total_count: jobs.length, jobs }) }, release);
