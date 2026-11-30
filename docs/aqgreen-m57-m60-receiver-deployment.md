@@ -13,20 +13,38 @@ evidence or provider credentials. The production controller accepts only that
 mode, source and artifact identity. It changes only the existing Render API
 service, through the existing Render environment-variable API. It sets the
 receiver selector and operational worker/financial holds, leaves Yoco signing
-settings and receipt storage untouched, requires the Render pre-deploy command
+settings and receipt storage untouched, clears the Yoco cutover operator ID,
+requires the Render pre-deploy command
 to remain empty, and issues no migrator job or Vercel operation. The Vercel
 credential is not passed to this mode.
 
-The controller requires healthy API status with `paymentAvailability=Held`,
-protected OIDC readiness bound to the source revision and published assembly
-SHA-256, migration count exactly 57, verified writable receipt storage and
-`ReceiptOnly` restrictions. It also requires the exact prior Render deployment
-to become `deactivated` and no active Render deployment to remain. A health,
-readiness, configuration or drain failure stops with a fixed controller audit
-code. A source or build failure prevents admission and leaves production skipped.
-The mode does not automatically roll back. Any separately authorized fallback
-must first prove the receiver's exact M57 compatibility; unknown schema state is
-a stop condition.
+The only accepted incumbent is Render deployment `dep-dc3skenf3r2c739j7f00`
+at revision `3de9821abed8bc57d8f86401f123f911641b734a`. Admission checks the
+matching successful Render-created GitHub deployment record `8077727073` and
+status `23198523948`. The baseline health response must identify `FullV2`, that
+revision, healthy infrastructure, no recovery suspension, and
+`paymentAvailability=Unavailable`. `Unavailable` is not treated as proof of a
+financial hold; it is accepted only for this pinned incumbent. The baseline is
+also bound into the audit to read-only M57 evidence `AQG-REC-45373150714-1` for
+database `dpg-d9f0jne1a83c73d8m780-a`, including its identity, migration-history
+and schema digests. The receiver rechecks the live migration count after it
+starts.
+
+The Render environment updates are staged values. They are not considered
+effective until the receiver deployment is running. The controller then
+requires healthy receiver status with `paymentAvailability=Held`, protected
+OIDC readiness bound to the source revision and published assembly SHA-256,
+migration count exactly 57, verified writable receipt storage and
+`ReceiptOnly` restrictions. That readiness also validates the receiver's
+runtime hold settings. The same API service drains the exact incumbent; success
+requires it to be `deactivated` and no active Render deployment to remain.
+Existing receipt rows are preserved and remain held for reconciliation; the
+executor does not resolve or discard outstanding financial work.
+
+A failed configuration readback, deployment, health, readiness or drain stops
+the one attempt. There is no retry, rollback, migration, frontend operation or
+automatic fallback. Any separately authorized fallback must first prove the
+receiver's exact M57 compatibility; unknown schema state is a stop condition.
 
 This workflow code does not execute a production deployment, change production
 configuration, apply a database migration, deploy the frontend, activate
