@@ -22,10 +22,11 @@ protected OIDC readiness bound to the source revision and published assembly
 SHA-256, migration count exactly 57, verified writable receipt storage and
 `ReceiptOnly` restrictions. It also requires the exact prior Render deployment
 to become `deactivated` and no active Render deployment to remain. A health,
-readiness, configuration, build, source or drain failure stops with a fixed
-audit code. The mode does not automatically roll back. Any separately authorized
-fallback must first prove the receiver's exact M57 compatibility; unknown schema
-state is a stop condition.
+readiness, configuration or drain failure stops with a fixed controller audit
+code. A source or build failure prevents admission and leaves production skipped.
+The mode does not automatically roll back. Any separately authorized fallback
+must first prove the receiver's exact M57 compatibility; unknown schema state is
+a stop condition.
 
 This workflow code does not execute a production deployment, change production
 configuration, apply a database migration, deploy the frontend, activate
