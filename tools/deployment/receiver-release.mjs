@@ -2,9 +2,29 @@ import { createHash } from 'node:crypto';
 
 export const receiverReleaseMode = 'aqgreen-m57-m60-receiver-v1';
 export const receiverSourceSha = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
+export const receiverIncumbent = Object.freeze({
+  renderDeployId: 'dep-dc3skenf3r2c739j7f00',
+  revision: '3de9821abed8bc57d8f86401f123f911641b734a',
+  githubDeploymentId: 8077727073,
+  githubDeploymentStatusId: 23198523948,
+  githubDeploymentCreatedAt: '2026-11-26T05:57:15Z',
+  githubDeploymentSucceededAt: '2026-11-26T05:58:49Z',
+  githubDeploymentTargetUrl: 'https://dashboard.render.com/web/srv-d9f0k8e1a83c73d8n1b0/deploys/dep-dc3skenf3r2c739j7f00',
+  databaseResourceId: 'dpg-d9f0jne1a83c73d8m780-a',
+  m57Readback: Object.freeze({
+    record: 'AQG-REC-45373150714-1',
+    observedAt: '2026-11-29T19:35:37.218891Z',
+    migrationCount: 57,
+    readbackSha256: '1a3b50f0672f7fd3d46bb4cc03b132a284f49094372f671a4d297b6a6b7b0a67',
+    databaseIdentitySha256: '1be505af7b4ba8efd991448f8ab301c771deb4c962c5eb02c459b14bd6f0c6fe',
+    migrationHistorySha256: '047279252e2f35e84038dba4a8405430b60f4741e85c95cd9198e2406fe8e782',
+    d10SchemaSha256: '27c55cd3dfbb93319aeeb17b463912fc7c366367a056aee7d0fc7aa629ad3664'
+  })
+});
 export const receiverSettings = Object.freeze({
   AQUA_API_ARTIFACT: 'M57-M60',
   'App__YocoCutover__Enabled': 'true',
+  'App__YocoCutover__OperatorUserId': '',
   'App__BackgroundJobs__Enabled': 'false',
   'App__WeeklyCommissions__Enabled': 'false',
   'App__EntryMonthlyObligations__Enabled': 'false',
@@ -42,6 +62,38 @@ export function validateReceiverBuild(build, identity) {
   return build;
 }
 
+export function validateReceiverIncumbentDeployment(deployment, statuses) {
+  const record = receiverIncumbent;
+  check(deployment?.id === record.githubDeploymentId && deployment.sha === record.revision &&
+    deployment.ref === 'main' && deployment.environment === 'main - aqualifestyle-api' &&
+    deployment.original_environment === 'main - aqualifestyle-api' && deployment.production_environment === true &&
+    deployment.created_at === record.githubDeploymentCreatedAt && deployment.creator?.login === 'aqualifestyleclub' &&
+    deployment.performed_via_github_app?.slug === 'render', 'RECEIVER_INCUMBENT_DEPLOYMENT_UNVERIFIED');
+  check(Array.isArray(statuses) && statuses.some(status => status?.id === record.githubDeploymentStatusId &&
+    status.state === 'success' && status.environment === 'main - aqualifestyle-api' &&
+    status.created_at === record.githubDeploymentSucceededAt && status.creator?.login === 'aqualifestyleclub' &&
+    status.target_url === record.githubDeploymentTargetUrl), 'RECEIVER_INCUMBENT_DEPLOYMENT_UNVERIFIED');
+  return record;
+}
+
+export async function verifyReceiverIncumbentDeployment(api) {
+  const record = receiverIncumbent;
+  const deployment = await api.gh(`/deployments/${record.githubDeploymentId}`);
+  const statuses = await api.gh(`/deployments/${record.githubDeploymentId}/statuses`);
+  return validateReceiverIncumbentDeployment(deployment, statuses);
+}
+
+export function validateReceiverBaselineHealth(response) {
+  const body = response?.body?.result ?? response?.body;
+  check(response?.status === 200 && body?.status === 'Healthy' &&
+    body?.buildId === receiverIncumbent.revision && body?.environment === 'Production' &&
+    body?.databaseStatus === 'Healthy' && body?.redisStatus === 'Healthy' &&
+    body?.dataProtectionKeyStoreStatus === 'Healthy' && body?.paymentAvailability === 'Unavailable' &&
+    response?.receiver === 'FullV2' && response?.recovery === null,
+  'RECEIVER_BASELINE_UNVERIFIED');
+  return body;
+}
+
 export function validateReceiverReceipt(rows, descriptor, identityFields) {
   const phases = ['receiver-configuration-requesting', 'receiver-configuration-staged',
     'receiver-render-requesting', 'receiver-render-requested', 'receiver-verified'];
@@ -57,8 +109,20 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
       !('vercelDeployId' in row) && !('frontendRelease' in row) && !('backendSuccessor' in row),
     'RECEIVER_AUDIT_UNVERIFIABLE');
   }
-  check(hash(first.receiverAssemblySha256) && objectEquals(rows[0].settings, receiverSettings) &&
-    rows[1].artifact === 'M57-M60' && rows[2].sourceSha === receiverSourceSha &&
+  check(hash(first.receiverAssemblySha256) && rows.every(row =>
+    row.incumbentRenderDeployId === receiverIncumbent.renderDeployId &&
+    row.incumbentRevision === receiverIncumbent.revision &&
+    row.incumbentDatabaseResourceId === receiverIncumbent.databaseResourceId &&
+    row.m57EvidenceRecord === receiverIncumbent.m57Readback.record &&
+    row.m57EvidenceObservedAt === receiverIncumbent.m57Readback.observedAt &&
+    row.m57MigrationCount === receiverIncumbent.m57Readback.migrationCount &&
+    row.m57EvidenceSha256 === receiverIncumbent.m57Readback.readbackSha256 &&
+    row.m57DatabaseIdentitySha256 === receiverIncumbent.m57Readback.databaseIdentitySha256 &&
+    row.m57MigrationHistorySha256 === receiverIncumbent.m57Readback.migrationHistorySha256 &&
+    row.m57D10SchemaSha256 === receiverIncumbent.m57Readback.d10SchemaSha256) &&
+    objectEquals(rows[0].settings, receiverSettings) &&
+    rows[1].artifact === 'M57-M60' && rows[1].configurationEffective === 'pending_until_receiver_deployed' &&
+    rows[2].sourceSha === receiverSourceSha &&
     /^dep-[a-z0-9]+$/.test(rows[3].renderDeployId ?? '') &&
     rows[4].renderDeployId === rows[3].renderDeployId && rows[4].sourceSha === receiverSourceSha &&
     rows[4].appliedMigrationCount === 57 && rows[4].restrictedOperations === 'ReceiptOnly' &&
@@ -100,13 +164,23 @@ export async function deployReceiver(api, identity, build, report, options) {
   check(identity.releaseRunAttempt === 1 && !options.evidencePlan?.resume &&
     !options.receiptRows && !options.evidencePlan?.baseline && !options.evidencePlan?.partialRenderContinuation,
   'RECEIVER_RELEASE_NO_RESUME');
-  const { targets, guard, deploymentHistory, waitFor, validateHealth } = options;
+  const { targets, guard, deploymentHistory, waitFor } = options;
   const servicePath = `/services/${targets.render.id}`;
   const deadline = (options.now ?? Date.now)() + 40 * 60 * 1000;
   const clock = () => check((options.now ?? Date.now)() < deadline, 'RECEIVER_EXECUTION_WINDOW_EXPIRED');
   const audit = row => report({ ...row, receiverMode: receiverReleaseMode,
-    sourceSha: identity.sha, receiverAssemblySha256: build.assemblySha256 });
+    sourceSha: identity.sha, receiverAssemblySha256: build.assemblySha256,
+    incumbentRenderDeployId: receiverIncumbent.renderDeployId, incumbentRevision: receiverIncumbent.revision,
+    incumbentDatabaseResourceId: receiverIncumbent.databaseResourceId,
+    m57EvidenceRecord: receiverIncumbent.m57Readback.record,
+    m57EvidenceObservedAt: receiverIncumbent.m57Readback.observedAt,
+    m57MigrationCount: receiverIncumbent.m57Readback.migrationCount,
+    m57EvidenceSha256: receiverIncumbent.m57Readback.readbackSha256,
+    m57DatabaseIdentitySha256: receiverIncumbent.m57Readback.databaseIdentitySha256,
+    m57MigrationHistorySha256: receiverIncumbent.m57Readback.migrationHistorySha256,
+    m57D10SchemaSha256: receiverIncumbent.m57Readback.d10SchemaSha256 });
   await guard(); clock();
+  await verifyReceiverIncumbentDeployment(api);
   const service = await api.render(servicePath);
   check(service?.id === targets.render.id && service.name === targets.render.name &&
     service.repo?.replace(/\.git$/, '') === `https://github.com/${targets.repository}` &&
@@ -119,11 +193,10 @@ export async function deployReceiver(api, identity, build, report, options) {
     service.serviceDetails?.envSpecificDetails?.dockerCommand === '',
   'RECEIVER_RENDER_CONFIGURATION_UNVERIFIED');
   const live = (await deploymentHistory(api, 'render')).filter(row => row.status === 'live');
-  check(live.length === 1 && live[0].commit?.id !== identity.sha, 'RECEIVER_RENDER_BASELINE_UNVERIFIED');
+  check(live.length === 1 && live[0].id === receiverIncumbent.renderDeployId &&
+    live[0].commit?.id === receiverIncumbent.revision, 'RECEIVER_RENDER_BASELINE_UNVERIFIED');
   const health = await api.health();
-  const current = health?.body?.result ?? health?.body;
-  validateHealth(health, live[0].commit.id);
-  check(health.status === 200 && current?.paymentAvailability === 'Held', 'RECEIVER_BASELINE_NOT_HELD');
+  validateReceiverBaselineHealth(health);
   const read = async key => {
     const row = await api.render(`${servicePath}/env-vars/${key}`);
     check(row?.key === key && typeof row.value === 'string', 'RECEIVER_CONFIGURATION_UNVERIFIED');
@@ -136,7 +209,8 @@ export async function deployReceiver(api, identity, build, report, options) {
     const actual = await read(key);
     check(actual === value, 'RECEIVER_CONFIGURATION_READBACK_FAILED');
   }
-  audit({ phase: 'receiver-configuration-staged', artifact: 'M57-M60' });
+  audit({ phase: 'receiver-configuration-staged', artifact: 'M57-M60',
+    configurationEffective: 'pending_until_receiver_deployed' });
   await guard(); clock();
   const before = await deploymentHistory(api, 'render');
   check(before.filter(row => row.status === 'live').length === 1 &&

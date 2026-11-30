@@ -14,6 +14,7 @@ import { inspectCommissionedBuildIdentity, inspectCommissioningDecision, inspect
   inspectCommissionedDeploymentIdentity, inspectCommissionedHealth, inspectCommissionedRenderService,
   inspectHistoricalCommissioningBindings, backendSuccessorPayloadKey, backendSuccessorPinKey,
   backendSuccessorMode, combinedMode } from './backend-successor-release.mjs';
+import { receiverIncumbent, verifyReceiverIncumbentDeployment } from './receiver-release.mjs';
 const nativeSource = JSON.parse(readFileSync(new URL('./native-recovery-source.json', import.meta.url)));
 const heldFrontend = JSON.parse(readFileSync(new URL('../../governance/held-frontend-source-evidence-20261029.json', import.meta.url)));
 
@@ -95,18 +96,17 @@ export async function diagnoseRenderDecisionPath(env, { checkoutSha, fetcher = f
   return false;
 }
 
-// Fixed-service GET-only comparison for the already failed combined release.
-// The original full-release ID comes from authenticated audit 43429695806/1
-// (artifact 14040001166, SHA-256 516c46ea49d444ed514c4d300adfe5c746c199727ca3ef8f4a972b8e60ba6a14).
-// The later observation is independently digest-pinned in the failed-frontend
-// reconciliation. Neither is promoted to a new release baseline by this read.
+// Fixed-service and fixed-GitHub-record GET-only reconciliation. The current
+// receiver baseline is accepted only when its Render history matches the exact
+// successful deployment record that the release controller also authenticates.
 export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch, emit = () => {} }) {
   providerCheckContext(env, checkoutSha);
   if (providerCheckMode(env) !== 'render-baseline-diagnostic') denied();
   const report = row => emit({ contract: 'aqua.render-baseline-drift-diagnostic', version: 1,
     executorSha: checkoutSha, runId: env.GITHUB_RUN_ID, runAttempt: 1,
     failedReleaseRunId: '43935894260', renderServiceId: targets.render.id, ...row });
-  if (typeof env.RENDER_API_KEY !== 'string' || !env.RENDER_API_KEY.trim()) {
+  if (typeof env.RENDER_API_KEY !== 'string' || !env.RENDER_API_KEY.trim() ||
+    typeof env.AQGREEN_EVIDENCE_READ_TOKEN !== 'string' || !env.AQGREEN_EVIDENCE_READ_TOKEN.trim()) {
     report({ result: 'FAIL', classification: 'CREDENTIAL_MISSING' }); return false;
   }
   const servicePath = `/services/${targets.render.id}`;
@@ -119,7 +119,8 @@ export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch
     active.httpStatus = response.status;
     return response;
   };
-  const api = clients({ RENDER_API_KEY: env.RENDER_API_KEY }, transport);
+  const api = clients({ RENDER_API_KEY: env.RENDER_API_KEY,
+    AQGREEN_EVIDENCE_READ_TOKEN: env.AQGREEN_EVIDENCE_READ_TOKEN }, transport);
   const read = async (check, path) => {
     const query = new URL(path, 'https://api.render.com');
     const history = query.pathname === `${servicePath}/deploys` && query.searchParams.get('limit') === '100' &&
@@ -134,6 +135,15 @@ export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch
   const safeDeploy = row => ({ id: /^dep-[a-z0-9]+$/.test(row?.id ?? '') ? row.id : 'UNVERIFIABLE',
     status: row?.status, revision: /^[a-f0-9]{40}$/.test(row?.commit?.id ?? '') ? row.commit.id : 'UNVERIFIABLE' });
   try {
+    const historicalApi = { gh: route => {
+      const allowed = [`/deployments/${receiverIncumbent.githubDeploymentId}`,
+        `/deployments/${receiverIncumbent.githubDeploymentId}/statuses`];
+      if (!allowed.includes(route)) throw Error('FIXED_GITHUB_GET_REQUIRED');
+      active = { check: 'authenticated-incumbent-deployment',
+        url: `https://api.github.com/repos/${targets.repository}${route}` };
+      return api.gh(route);
+    } };
+    await verifyReceiverIncumbentDeployment(historicalApi);
     const service = await read('service', servicePath);
     let targetMatch = false;
     try { validateRender(service, [], false, {}); targetMatch = true; } catch { /* report a predicate, never raw provider data */ }
@@ -160,8 +170,7 @@ export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch
     const activeStates = new Set(['created', 'queued', 'build_in_progress', 'pre_deploy_in_progress', 'update_in_progress']);
     const historyMatch = live.length === 1 && !deployments.some(row => activeStates.has(row.status));
     const original = { id: 'dep-dbrgkstbedkc73difujg', sha: 'b8d86e5e60997483423b273d5f426c08b411f573' };
-    const observed = validateFailedFrontendRecord().observedBackend;
-    const later = { id: observed.renderDeployId, sha: observed.renderSha };
+    const later = { id: receiverIncumbent.renderDeployId, sha: receiverIncumbent.revision };
     const current = live.map(safeDeploy);
     const originalMatch = historyMatch && current[0].id === original.id && current[0].revision === original.sha;
     const laterMatch = historyMatch && current[0].id === later.id && current[0].revision === later.sha;
@@ -170,8 +179,12 @@ export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch
     const profileMatch = targetMatch && Object.values(profile).every(Boolean);
     report({ result: 'PASS', observedAt: new Date().toISOString(),
       expected: { serviceId: targets.render.id, fullReleaseRunId: '43429695806',
-        fullReleaseDeployId: original.id, laterObservationRecordSha256: 'eb8e7c97a815e0e5181983bf26adf098af3193b2885b41268f3c6563549c09f0',
-        laterObservedDeployId: later.id, revision: original.sha },
+        fullReleaseDeployId: original.id,
+        laterObservedDeployId: later.id, revision: later.sha,
+        authenticatedGitHubDeploymentId: receiverIncumbent.githubDeploymentId,
+        authenticatedGitHubDeploymentStatusId: receiverIncumbent.githubDeploymentStatusId,
+        m57EvidenceRecord: receiverIncumbent.m57Readback.record,
+        m57EvidenceSha256: receiverIncumbent.m57Readback.readbackSha256 },
       observed: { serviceId: /^srv-[a-z0-9]+$/.test(service?.id ?? '') ? service.id : 'UNVERIFIABLE',
         serviceTargetMatch: targetMatch, serviceTargetChecks: targetChecks, serviceProfileChecks: profile,
         deploymentCount: deployments.length,
@@ -180,7 +193,7 @@ export async function diagnoseRenderBaseline(env, { checkoutSha, fetcher = fetch
         oneLiveNoActive: historyMatch, originalFullReceiptMatch: originalMatch,
         laterObservedBaselineMatch: laterMatch },
       classification: profileMatch && historyMatch && laterMatch && !originalMatch ?
-        'OBSOLETE_FULL_RECEIPT_RENDER_ID' : profileMatch && historyMatch && originalMatch ?
+        'AUTHENTICATED_RECEIVER_BASELINE_MATCH' : profileMatch && historyMatch && originalMatch ?
           'NO_CURRENT_RENDER_DRIFT' : 'RENDER_DRIFT_REQUIRES_RECONCILIATION' });
     return true; // A completed diagnostic is not a release authorization.
   } catch {
