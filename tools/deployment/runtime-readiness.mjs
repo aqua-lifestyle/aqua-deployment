@@ -73,3 +73,33 @@ export async function protectedReadiness(env, sha, fetcher = fetch) {
     deny('PROTECTED_RUNTIME_READINESS_FAILED');
   }
 }
+
+export async function protectedReceiverReadiness(env, sha, assemblySha256, fetcher = fetch) {
+  // Use the existing short-lived GitHub OIDC request path and fixed API origin;
+  // the receiver digest is only a query challenge, never an authorization token.
+  try {
+    if (!/^[a-f0-9]{40}$/.test(sha ?? '') || !/^[a-f0-9]{64}$/.test(assemblySha256 ?? '') ||
+      env.GITHUB_REPOSITORY !== 'aqua-lifestyle/aqua-deployment' || env.GITHUB_REF !== 'refs/heads/main' ||
+      env.GITHUB_EVENT_NAME !== 'workflow_dispatch' || !env.ACTIONS_ID_TOKEN_REQUEST_TOKEN ||
+      !env.ACTIONS_ID_TOKEN_REQUEST_URL) deny('READINESS_OIDC_CONTEXT_UNAVAILABLE');
+    const url = new URL(env.ACTIONS_ID_TOKEN_REQUEST_URL);
+    if (url.protocol !== 'https:' || !url.hostname.endsWith('.actions.githubusercontent.com') ||
+      url.username || url.password || url.hash || (url.port && url.port !== '443'))
+      deny('READINESS_OIDC_CONTEXT_UNAVAILABLE');
+    url.searchParams.set('audience', readinessUrl);
+    const issued = await fetcher(url.href, { redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${env.ACTIONS_ID_TOKEN_REQUEST_TOKEN}` } });
+    if (!issued.ok) deny('READINESS_OIDC_UNAVAILABLE');
+    const token = await issued.json();
+    if (typeof token.value !== 'string' || !token.value || token.value.length > 16384)
+      deny('READINESS_OIDC_UNAVAILABLE');
+    const target = new URL(readinessUrl);
+    target.searchParams.set('expectedRevision', sha);
+    target.searchParams.set('expectedReceiverSha256', assemblySha256);
+    const response = await fetcher(target.href, { redirect: 'error', signal: AbortSignal.timeout(15000),
+      headers: { Authorization: `Bearer ${token.value}`, 'Cache-Control': 'no-store' } });
+    return { status: response.status, body: await response.json() };
+  } catch {
+    deny('PROTECTED_RUNTIME_READINESS_FAILED');
+  }
+}
