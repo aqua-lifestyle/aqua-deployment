@@ -93,11 +93,18 @@ test('whole-file authority preserves the failed update, unknown owner decision a
       GITHUB_WORKFLOW_REF: `${targets.executor.repository}/.github/workflows/deploy.yml@refs/heads/main`,
       GITHUB_SHA: 'a'.repeat(40), GITHUB_WORKFLOW_SHA: 'a'.repeat(40) },
     standingPolicy, false, f.r.source.combinedRelease);
-  assert.deepEqual(validateHistoricalContext(f.run, 1, f.production, q, targets), pinned.run);
-  for (const changed of [{ ...q, sha: 'b'.repeat(40) }, { ...q, combinedRelease: undefined },
-    { ...q, memberRelease: 'a'.repeat(64) }, { ...q, releaseRunAttempt: 2 }])
+  assert.notEqual(q.policySha256, f.r.source.policySha256);
+  assert.throws(() => validateHistoricalContext(f.run, 1, f.production, q, targets),
+    /SUCCESSOR_RENDER_CANDIDATE_OR_TARGET_CHANGED/);
+  const historicalCandidate = { ...q, policySha256: f.r.source.policySha256 };
+  assert.deepEqual(validateHistoricalContext(f.run, 1, f.production, historicalCandidate, targets), pinned.run);
+  for (const changed of [{ ...historicalCandidate, sha: 'b'.repeat(40) },
+    { ...historicalCandidate, combinedRelease: undefined },
+    { ...historicalCandidate, memberRelease: 'a'.repeat(64) },
+    { ...historicalCandidate, releaseRunAttempt: 2 }])
     assert.throws(() => validateHistoricalContext(f.run, 1, f.production, changed, targets));
-  assert.throws(() => validateHistoricalContext({ ...f.run, conclusion: 'success' }, 1, f.production, q, targets));
+  assert.throws(() => validateHistoricalContext({ ...f.run, conclusion: 'success' }, 1, f.production,
+    historicalCandidate, targets));
   const auditMetadata = { id: Number(f.r.audit.artifactId), name: `production-release-audit-${f.run.id}-1`,
     expired: false, digest: 'sha256:' + f.r.audit.archiveSha256,
     workflow_run: { id: f.run.id, head_sha: f.run.head_sha, head_branch: 'main',

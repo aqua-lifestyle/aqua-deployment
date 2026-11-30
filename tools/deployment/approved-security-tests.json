@@ -1205,7 +1205,7 @@
   "sources": [
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "dffaae558c04afc614a9ab1c7782c3af492c5f1e8e0d622247d1e93aa3eae81f"
+      "sha256": "ea7a4a9f0f73de5fb8cb1c8c24e762bbc963479c97c5bf9bf0430c492388ef38"
     },
     {
       "path": ".github/workflows/publish-images.yml",
@@ -1273,7 +1273,7 @@
     },
     {
       "path": "docker/api/Dockerfile",
-      "sha256": "c2c517babdd99ec3d07c08cb2d6401918371aae2341ab21997423585cb7c920c"
+      "sha256": "a9ba0bbd9359b65f4e73bcddcf42592cb16a47db4682332eedd142241027b699"
     },
     {
       "path": "docker-compose.yml",

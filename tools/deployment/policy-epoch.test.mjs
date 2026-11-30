@@ -12,13 +12,14 @@ const executorSha = 'e42e5288502085368eb1c7c9017643f63f9d2b19';
 const originalDigest = '717b071718a7032c49055673092c1aa62114055c3d5ab22a8708ef5ca509f840';
 const originalInventory = '8ae9edb167884e84db0ed9d342eb315bb6d19ee51722eb20f75fb2c4ea99dbd5';
 const historicalPolicy = Buffer.from(readFileSync(new URL('./unattended-policy.json', import.meta.url), 'utf8')
-  .replace(inventoryDigest, originalInventory));
+  .replace(inventoryDigest, originalInventory)
+  .replace('149b145cff38e7fb8a78d2a56d4d7b1474ec70dd', '1421ef639849265d1d6e23292417ab8107d5add4'));
 const historicalInventory = Buffer.from(readFileSync(new URL('./approved-security-tests.json', import.meta.url), 'utf8')
-  .replace('dffaae558c04afc614a9ab1c7782c3af492c5f1e8e0d622247d1e93aa3eae81f',
+  .replace('ea7a4a9f0f73de5fb8cb1c8c24e762bbc963479c97c5bf9bf0430c492388ef38',
     'e28faa320901a6c9c88072d049e44964f35fad91a932318e43438ee6d1a72b17')
   .replace('e5626ea6cd0efa8f03f1d71ebbb5bf4bbecf1522b74e44e47434396d4e697de0',
     'c8628caff8fce379e0f4919d24d89bfd03643d35a22ec66ba51490eab63ba29e')
-  .replace('c2c517babdd99ec3d07c08cb2d6401918371aae2341ab21997423585cb7c920c',
+  .replace('a9ba0bbd9359b65f4e73bcddcf42592cb16a47db4682332eedd142241027b699',
     'b526238b9175800ca815a744487fe68fc9de7034acd2f024e3075c4cfeb33cd4'));
 const gitBlobSha = bytes => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
 const descriptor = { runId: '43429695806', runAttempt: 1, sha: executorSha };

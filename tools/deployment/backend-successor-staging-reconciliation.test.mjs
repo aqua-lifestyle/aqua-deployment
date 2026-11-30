@@ -111,11 +111,18 @@ test('immutable original record and exact context retain the failure without a d
       GITHUB_SHA: '4e8a63ab4731530d29ed68a9d9c913dfbb3a01c4',
       GITHUB_WORKFLOW_SHA: '4e8a63ab4731530d29ed68a9d9c913dfbb3a01c4' },
     standingPolicy, false, f.r.source.combinedRelease);
-  assert.deepEqual(validateHistoricalContext(run, 1, production, q, targets), f.r.originalRun);
-  for (const changed of [{ ...q, sha: 'c'.repeat(40) }, { ...q, memberRelease: 'a'.repeat(64) },
-    { ...q, releaseRunAttempt: 2 }, { ...q, combinedRelease: undefined }])
+  assert.notEqual(q.policySha256, f.r.originalRun.policySha256);
+  assert.throws(() => validateHistoricalContext(run, 1, production, q, targets),
+    /INTERRUPTED_SUCCESSOR_CANDIDATE_OR_TARGET_CHANGED/);
+  const historicalCandidate = { ...q, policySha256: f.r.originalRun.policySha256 };
+  assert.deepEqual(validateHistoricalContext(run, 1, production, historicalCandidate, targets), f.r.originalRun);
+  for (const changed of [{ ...historicalCandidate, sha: 'c'.repeat(40) },
+    { ...historicalCandidate, memberRelease: 'a'.repeat(64) },
+    { ...historicalCandidate, releaseRunAttempt: 2 },
+    { ...historicalCandidate, combinedRelease: undefined }])
     assert.throws(() => validateHistoricalContext(run, 1, production, changed, targets));
-  assert.throws(() => validateHistoricalContext({ ...run, conclusion: 'success' }, 1, production, q, targets));
+  assert.throws(() => validateHistoricalContext({ ...run, conclusion: 'success' }, 1, production,
+    historicalCandidate, targets));
   const meta = { id: Number(f.r.originalAudit.artifactId), name: `production-release-audit-${run.id}-1`,
     expired: false, digest: 'sha256:' + f.r.originalAudit.archiveSha256,
     workflow_run: { id: run.id, head_sha: run.head_sha, head_branch: 'main',
