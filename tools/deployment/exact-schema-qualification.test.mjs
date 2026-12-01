@@ -5,8 +5,9 @@ import { createGitHubAdmission, objectDigest, validateGitHubAdmission } from './
 import { deploy, freezeCandidate, standingPolicy, targets, validateDispatchInputs, validateExecutorApproval } from './release-control.mjs';
 import { exactSchemaCiRun, exactSchemaHistoryRunIds, exactSchemaMigrations, exactSchemaMode, exactSchemaSha, isExactSchemaIncident,
   reconcileExactSchemaHistory, reconcileExactSchemaIncident, validateExactSchemaPriorEffects, validateExactSchemaReadback,
-  verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
+  reconcileReceiverPriorHistory, verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
 import { validateFailedSuccessorRenderRecord, validateHistoricalContext, validateInterruptedSuccessorRecord } from './historical-release-reconciliation.mjs';
+import { receiverReleaseMode, receiverSourceSha } from './receiver-release.mjs';
 import { runnerEnv } from './fixtures/provider.mjs';
 
 // Source migration IDs, not a readback of a production history table.
@@ -69,6 +70,8 @@ const history = `20260622121451_InitialCreate
 20261125202325_UseLiveEntryParticipationUniqueIndex`.split('\n');
 const source = { repository: targets.repository, sha: exactSchemaSha, ciRunId: exactSchemaCiRun, ciRunAttempt: 1 };
 const q = freezeCandidate(source, runnerEnv(), standingPolicy, true, exactSchemaMode);
+const receiverCandidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
+  ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
 const syntheticHistoryProof = { runId: '45373150714', recordId: 'AQG-REC-45373150714-1', purpose: exactSchemaMode,
   auditDigest: '3d1824828fc8ee4ab2f9bb487affa59a72a8bf2a7001e52d8b2613ee7eb68103', currentProviderState: 'UNVERIFIED' };
 const at = minute => `2026-11-29T10:${String(minute).padStart(2, '0')}:00Z`;
@@ -156,6 +159,38 @@ test('exact historical exception never applies to other modes, runs or attempts'
   assert.equal(isExactSchemaIncident(freezeCandidate(source, runnerEnv(), standingPolicy, true), '45373150714'), false);
   await assert.rejects(reconcileExactSchemaIncident(null, q, { id: 45373150714 }, 2, null,
     () => assert.fail('must not request an audit')), /EXACT_HISTORY_RUN_MISMATCH/);
+});
+
+test('receiver admission reuses only the pinned prior-release reconciliation for run 45373150714/1', async () => {
+  assert.equal(isExactSchemaIncident(receiverCandidate, '45373150714'), false);
+  const inspected = [];
+  await assert.rejects(reconcileReceiverPriorHistory(null, { ...receiverCandidate, sha: '0'.repeat(40) },
+    async id => { inspected.push(id); return null; }, () => assert.fail('invalid receiver must not read history')),
+  /RECEIVER_RELEASE_SCOPE_REQUIRED/);
+  assert.deepEqual(inspected, []);
+
+  const failedRun = { id: 45373150714, run_number: 90, run_attempt: 1,
+    head_sha: 'd86ae6d326d5f3b4070b70140e216d6eb5b73f9c', status: 'completed', conclusion: 'failure',
+    created_at: '2026-11-24T10:16:08Z' };
+  const production = { id: 138373327199, run_id: failedRun.id, run_attempt: 1,
+    status: 'completed', name: 'Unattended recovery release', conclusion: 'failure',
+    steps: [{ name: 'Revalidate policy, provenance, providers and recovery before automatic deployment',
+      conclusion: 'failure' }] };
+  let auditRequested = false;
+  await assert.rejects(reconcileReceiverPriorHistory({ executor: async () => assert.fail('audit identity must reject first') },
+    receiverCandidate, async id => {
+      inspected.push(id);
+      return { run: id === '45373150714' ? failedRun : { id: Number(id) }, attempt: 1,
+        production: id === '45373150714' ? production : {} };
+    }, async () => {
+      auditRequested = true;
+      return { artifactId: 'wrong', runId: '45373150714', sha: failedRun.head_sha };
+    }), /EXACT_HISTORY_ARTIFACT_MISMATCH/);
+  assert.deepEqual(inspected, exactSchemaHistoryRunIds);
+  assert.equal(auditRequested, true);
+  const controller = readFileSync(new URL('./release-control.mjs', import.meta.url), 'utf8');
+  assert.match(controller, /candidate\.receiverDeployment !== undefined \?\s*\n\s*await reconcileReceiverPriorHistory/);
+  assert.match(controller, /exactHistoricalReconciliation \|\| receiverHistoricalReconciliation/);
 });
 
 test('all three failed runs can reach readback verification without inheriting old continuation authority', async () => {

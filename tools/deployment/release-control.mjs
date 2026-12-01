@@ -24,7 +24,8 @@ import { memberPolicy, memberPolicyDigest, memberRuntimeSettings, MemberReleaseD
 import { approvedSchemaReadback, validSchemaPolicy, verifySchemaFirst, validateMigrationDelta,
   SchemaFirstDenied, isCleanStartSchemaKind, completedMigration55PolicyKind } from './commission-schema-first.mjs';
 import { exactSchemaMode, exactSchemaSha, exactSchemaCiRun, releaseCustodian, validateExactSchemaPurpose,
-  exactSchemaHistoryRunIds, reconcileExactSchemaHistory, readExactSchemaReadback, validateExactSchemaReadback,
+  exactSchemaHistoryRunIds, reconcileExactSchemaHistory, reconcileReceiverPriorHistory,
+  readExactSchemaReadback, validateExactSchemaReadback,
   verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
 import { GitHubEvidenceDenied, canonical, inventoryDigest, maxArtifactBytes,
   gitSourceDigest, verifyGitHubEvidence, verifyGitHubEvidenceForCapture, createGitHubAdmission, validateGitHubAdmission,
@@ -1103,9 +1104,16 @@ export async function evidencePlan(api, candidate, policy) {
       if (!run || run.run_attempt !== 1) return null;
       return { run, attempt: 1, production: await releaseProductionJob(api, run, 1) };
     }, (run, attempt) => auditArtifact(api, run, attempt)) : null;
+  const receiverHistoricalReconciliation = candidate.receiverDeployment !== undefined ?
+    await reconcileReceiverPriorHistory(api, candidate, async id => {
+      const run = runs.find(r => String(r.id) === id && r.run_number < current.run_number);
+      if (!run || run.run_attempt !== 1) return null;
+      return { run, attempt: 1, production: await releaseProductionJob(api, run, 1) };
+    }, (run, attempt) => auditArtifact(api, run, attempt)) : null;
   for (const run of runs.filter(r => r.id !== current.id &&
     r.run_number > (latestObserved?.run_number ?? 0))) {
-    if (exactHistoricalReconciliation && exactSchemaHistoryRunIds.includes(String(run.id))) continue;
+    if ((exactHistoricalReconciliation || receiverHistoricalReconciliation) &&
+      exactSchemaHistoryRunIds.includes(String(run.id))) continue;
     // A failed prior run may have submitted a request whose history is not visible
     // yet. Classify it from authenticated execution evidence only: a positively
     // unexecuted mutation stage or a complete audit proving no mutation-capable
@@ -1245,6 +1253,7 @@ export async function evidencePlan(api, candidate, policy) {
   return { policySha256: candidate.policySha256, verifiedReleases, priorFailedRuns,
     ...(receiverReleases.length ? { receiverReleases } : {}),
     ...(exactHistoricalReconciliation ? { exactHistoricalReconciliation } : {}),
+    ...(receiverHistoricalReconciliation ? { receiverHistoricalReconciliation } : {}),
     ...(prospectiveHistoricalRelease ? { prospectiveHistoricalRelease } : {}),
     ...(partialRenderContinuation ? { partialRenderContinuation } : {}),
     ...(acknowledgedBackend ? { acknowledgedBackend } : {}),
