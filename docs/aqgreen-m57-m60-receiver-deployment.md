@@ -5,6 +5,13 @@ workflow and release controller for the single approved application source
 `7b1884822d7fbef20f7c958ac06dfab9a149cc29`. It retains normal current-main
 CI, merged-source provenance, mandatory security evidence, admission receipts,
 release history, protected-main checks and single-flight serialization.
+Receiver admission also reuses the existing authenticated reconciliation of
+failed release `45373150714/1` and its two preceding successor attempts. The
+proof carries those executions as failed historical facts only: it grants no
+successful predecessor, continuation, replay, migration or deployment
+authority. It leaves current provider state unverified, so the receiver's
+pinned incumbent and live Render baseline checks must still pass before any
+configuration write.
 
 The receiver build job consumes the authenticated immutable source archive,
 builds the existing API Dockerfile with `AQUA_API_ARTIFACT=M57-M60` and records

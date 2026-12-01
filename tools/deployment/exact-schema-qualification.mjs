@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { GitHubEvidenceDenied, objectDigest, sha256, validateArtifact, readGitHubArtifact, readGitHubArtifactFiles, readGitBlob } from './github-evidence.mjs';
+import { receiverReleaseMode, validateReceiverPurpose } from './receiver-release.mjs';
 import { interruptedSuccessorRunId, failedSuccessorRenderRunId, validateSuccessorEffectContext,
   validateInterruptedSuccessorRecord, validateFailedSuccessorRenderRecord } from './historical-release-reconciliation.mjs';
 
@@ -97,10 +98,24 @@ async function readExactIncidentPlan(api, q, run, admissionId, repositoryId) {
 
 export async function reconcileExactSchemaHistory(api, q, readExecution, getAudit) {
   validateExactSchemaPurpose(q);
+  return reconcilePinnedHistory(api, q, readExecution, getAudit, exactSchemaMode);
+}
+
+// Receiver admission must account for the same authenticated historical effects
+// as schema qualification. This records facts only; current provider state stays
+// unverified and ordinary receiver baseline checks remain mandatory.
+export async function reconcileReceiverPriorHistory(api, q, readExecution, getAudit) {
+  validateReceiverPurpose(q);
+  check(q.releaseRunAttempt === 1 && q.exactSchemaQualification === undefined &&
+    q.prospectiveMode === undefined, 'RECEIVER_HISTORY_SCOPE_REQUIRED');
+  return reconcilePinnedHistory(api, q, readExecution, getAudit, receiverReleaseMode);
+}
+
+async function reconcilePinnedHistory(api, q, readExecution, getAudit, purpose) {
   const executions = await Promise.all(exactSchemaHistoryRunIds.map(readExecution));
   check(executions.every(Boolean), 'EXACT_HISTORY_PRIOR_EXECUTIONS_REQUIRED');
   const { run, attempt, production } = executions.at(-1);
-  const proof = await reconcileExactSchemaIncident(api, q, run, attempt, production, () => getAudit(run, attempt));
+  const proof = await reconcilePinnedIncident(api, q, run, attempt, production, () => getAudit(run, attempt), purpose);
   const repository = await api.executor('');
   const artifactId = '14909133666';
   const plan = await readExactIncidentPlan(api, q, run, artifactId, repository.id);
@@ -112,7 +127,18 @@ export async function reconcileExactSchemaHistory(api, q, readExecution, getAudi
 // result or free-form comment alone is a substitute for the immutable audit.
 export async function reconcileExactSchemaIncident(api, q, run, attempt, production, getAudit) {
   validateExactSchemaPurpose(q);
-  check(isExactSchemaIncident(q, run.id) && attempt === 1 && run.run_attempt === 1 && run.run_number === 90 &&
+  return reconcilePinnedIncident(api, q, run, attempt, production, getAudit, exactSchemaMode);
+}
+
+async function reconcilePinnedIncident(api, q, run, attempt, production, getAudit, purpose) {
+  if (purpose === exactSchemaMode) validateExactSchemaPurpose(q);
+  else {
+    validateReceiverPurpose(q);
+    check(q.releaseRunAttempt === 1 && q.exactSchemaQualification === undefined &&
+      q.prospectiveMode === undefined, 'RECEIVER_HISTORY_SCOPE_REQUIRED');
+  }
+  check(String(run.id) === failedRunId && attempt === 1 && run.run_attempt === 1 && run.run_number === 90 &&
+    (purpose === exactSchemaMode ? isExactSchemaIncident(q, run.id) : q.receiverDeployment === receiverReleaseMode) &&
     run.head_sha === failedExecutor && run.status === 'completed' && run.conclusion === incident.conclusion &&
     run.created_at === '2026-11-24T10:16:08Z' && production.id === 138373327199 &&
     production.run_id === run.id && production.run_attempt === 1 && production.status === 'completed' &&
@@ -156,7 +182,7 @@ export async function reconcileExactSchemaIncident(api, q, run, attempt, product
     check(content.length === source.size && sha256(content) === expected, 'EXACT_HISTORY_MIGRATOR_SOURCE_MISMATCH');
   }
   return Object.freeze({ ...incident, runId, runAttempt: 1, sourceSha: failedSource, jobId: failedJob,
-    purpose: exactSchemaMode, staged: true, renderWentLive: true, jobCreated: true,
+    purpose, staged: true, renderWentLive: true, jobCreated: true,
     canceledAtPromptBeforeMigration: true, migrationAttributedToJob: false, restartRequestedByRun: false,
     frontendRequestedByRun: false, currentDatabaseVerified: false, deploymentAuthority: false });
 }
