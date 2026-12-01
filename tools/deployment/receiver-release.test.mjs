@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { clients, validateAdmissionJob, validateDispatchInputs, validateHealth } from './release-control.mjs';
-import { receiverIncumbent, receiverReleaseMode, receiverSettings, receiverSourceSha, validateReceiverBuild,
+import { clients, freezeCandidate, standingPolicy, validateAdmissionJob, validateDispatchInputs, validateHealth,
+  validatePolicy, validateReceiverAdmissionPlan } from './release-control.mjs';
+import { receiverAssemblySha256, receiverIncumbent, receiverReleaseMode, receiverSettings, receiverSourceSha, validateReceiverBuild,
   validateReceiverBaselineHealth, validateReceiverHealth, validateReceiverIncumbentDeployment,
   validateReceiverReadiness, validateReceiverReceipt, deployReceiver } from './receiver-release.mjs';
 import { targets } from './release-control.mjs';
 import { createGitHubAdmission } from './github-evidence.mjs';
+import { runnerEnv } from './fixtures/provider.mjs';
 
-const digest = 'a'.repeat(64);
+const digest = receiverAssemblySha256;
 const identity = () => ({ receiverDeployment: receiverReleaseMode, qualificationOnly: false,
   sha: receiverSourceSha, releaseRunAttempt: 1 });
 const build = () => ({ sourceSha: receiverSourceSha, artifact: 'M57-M60', assemblySha256: digest });
@@ -95,6 +97,37 @@ test('receiver admission accepts only the approved application source and explic
   assert.throws(() => validateReceiverBuild({ ...build(), assemblySha256: 'not-a-hash' }, identity()));
 });
 
+test('receiver admission accepts only the exact M57 reconciliation, receiver source and published assembly', () => {
+  const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
+    ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
+  const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
+    firstReleaseRecoveryEvidenceSha256: null, receiverHistoricalReconciliation: {
+      runId: '45373150714', runAttempt: 1, recordId: 'AQG-REC-45373150714-1',
+      purpose: receiverReleaseMode, currentProviderState: 'UNVERIFIED', priorEffects: [{}, {}] } };
+  assert.doesNotThrow(() => validateReceiverAdmissionPlan(candidate, plan, build()));
+  assert.throws(() => validateReceiverAdmissionPlan({ ...candidate, sha: '0'.repeat(40) }, plan, build()),
+    /RECEIVER_RELEASE_SCOPE_REQUIRED/);
+  assert.throws(() => validateReceiverAdmissionPlan(candidate, { ...plan,
+    receiverHistoricalReconciliation: { ...plan.receiverHistoricalReconciliation, recordId: 'unreconciled' } }, build()),
+  /RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID/);
+  assert.throws(() => validateReceiverAdmissionPlan(candidate, plan,
+    { ...build(), assemblySha256: 'a'.repeat(64) }), /RECEIVER_BUILD_IDENTITY_MISMATCH/);
+  assert.throws(() => validateReceiverAdmissionPlan(candidate, { ...plan,
+    firstReleaseRecoveryEvidenceSha256: 'f'.repeat(64) }, build()), /RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID/);
+});
+
+test('receiver policy needs Render only while existing full release still requires Vercel', () => {
+  const env = runnerEnv(); delete env.VERCEL_TOKEN;
+  const receiver = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
+    ciRunId: '46193211676', ciRunAttempt: 1 }, env, standingPolicy, false, receiverReleaseMode);
+  assert.doesNotThrow(() => validatePolicy(receiver, env, standingPolicy));
+  const full = freezeCandidate({ repository: targets.repository, sha: 'a'.repeat(40),
+    ciRunId: '123', ciRunAttempt: 1 }, env, standingPolicy);
+  assert.throws(() => validatePolicy(full, env, standingPolicy), /DEPLOYMENT_CREDENTIALS_REQUIRED/);
+  env.VERCEL_TOKEN = 'test-vercel-token';
+  assert.doesNotThrow(() => validatePolicy(full, env, standingPolicy));
+});
+
 test('the purpose-bound admission receipt includes the receiver-only mode', () => {
   const q = { ...identity(), repository: targets.repository, ciRunId: '123', ciRunAttempt: 1,
     executorRepository: 'aqua-lifestyle/aqua-deployment', executorSha: '2'.repeat(40),
@@ -177,8 +210,15 @@ test('receiver Render access is mode-gated and stays on the fixed non-secret key
   assert.equal(calls.length, 1);
 });
 
-test('FullV2/Unavailable with the authenticated M57 incumbent stages pending holds, deploys receiver, and verifies drain', async () => {
+test('approved candidate passes receiver admission, deploys from FullV2/Unavailable, and verifies receipt readiness and drain', async () => {
   const f = fixture();
+  const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
+    ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
+  const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
+    firstReleaseRecoveryEvidenceSha256: null, receiverHistoricalReconciliation: {
+      runId: '45373150714', runAttempt: 1, recordId: 'AQG-REC-45373150714-1',
+      purpose: receiverReleaseMode, currentProviderState: 'UNVERIFIED', priorEffects: [{}, {}] } };
+  validateReceiverAdmissionPlan(candidate, plan, build());
   await deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options);
   for (const [key, value] of Object.entries(receiverSettings)) assert.equal(f.vars.get(key), value);
   assert.equal(f.calls.filter(row => row[0] === 'deploy').length, 1);
@@ -196,6 +236,10 @@ test('FullV2/Unavailable with the authenticated M57 incumbent stages pending hol
     row.incumbentDatabaseResourceId === receiverIncumbent.databaseResourceId &&
     row.m57EvidenceRecord === 'AQG-REC-45373150714-1' && row.m57MigrationCount === 57 &&
     row.m57EvidenceSha256 === receiverIncumbent.m57Readback.readbackSha256), true);
+  assert.ok(f.audit.some(row => row.phase === 'receiver-verified' &&
+    row.receiverAssemblySha256 === receiverAssemblySha256 && row.paymentAvailability === 'Held' &&
+    row.receiptStore === 'ReadVerifiedAndWritable' && row.restrictedOperations === 'ReceiptOnly' &&
+    row.appliedMigrationCount === 57));
 });
 
 test('the incumbent admission is bound to the authenticated Render deployment and M57 evidence', () => {
@@ -304,6 +348,7 @@ test('existing release mode defaults and existing frontend/backend modes remain 
 
 test('workflow pins the receiver source mode to the isolated build and render-only production path', () => {
   const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
+  const admission = workflow.split('  admission:')[1].split('  production:')[0];
   assert.match(workflow, /- aqgreen-m57-m60-receiver-v1/);
   assert.match(workflow, /name: Build pinned M57-M60 receiver assembly/);
   assert.match(workflow, /--file "\$RUNNER_TEMP\/receiver-source\/docker\/api\/Dockerfile"/);
@@ -312,6 +357,7 @@ test('workflow pins the receiver source mode to the isolated build and render-on
   assert.match(workflow, /receiver-build-\$\{\{ needs\.candidate\.outputs\.sha \}\}/);
   assert.match(workflow, /needs\.receiver-build\.result == 'success'/);
   assert.match(workflow, /needs: \[candidate, admission\]/);
+  assert.match(admission, /RECEIVER_BUILD_FILE: \$\{\{ runner\.temp \}\}\/admission\/receiver-build\.json/);
   assert.match(workflow, /RECEIVER_BUILD_FILE: \$\{\{ runner\.temp \}\}\/admission\/receiver-build\.json/);
   assert.match(workflow, /inputs\.release_mode != 'aqgreen-m57-m60-receiver-v1' && secrets\.VERCEL_TOKEN/);
   assert.match(workflow, /RECEIVER_BUILD_FILE:/);
