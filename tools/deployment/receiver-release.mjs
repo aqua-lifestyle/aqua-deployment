@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 
 export const receiverReleaseMode = 'aqgreen-m57-m60-receiver-v1';
 export const receiverSourceSha = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
+export const receiverAssemblySha256 = '9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67';
 export const receiverIncumbent = Object.freeze({
   renderDeployId: 'dep-dc3skenf3r2c739j7f00',
   revision: '3de9821abed8bc57d8f86401f123f911641b734a',
@@ -57,7 +58,8 @@ export function validateReceiverPurpose(identity) {
 export function validateReceiverBuild(build, identity) {
   validateReceiverPurpose(identity);
   check(exact(build, ['sourceSha', 'artifact', 'assemblySha256']) && build.sourceSha === receiverSourceSha &&
-    build.sourceSha === identity.sha && build.artifact === 'M57-M60' && hash(build.assemblySha256),
+    build.sourceSha === identity.sha && build.artifact === 'M57-M60' &&
+    build.assemblySha256 === receiverAssemblySha256,
   'RECEIVER_BUILD_IDENTITY_MISMATCH');
   return build;
 }

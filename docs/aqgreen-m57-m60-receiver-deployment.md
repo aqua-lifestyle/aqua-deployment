@@ -15,15 +15,25 @@ configuration write.
 
 The receiver build job consumes the authenticated immutable source archive,
 builds the existing API Dockerfile with `AQUA_API_ARTIFACT=M57-M60` and records
-the SHA-256 of the published `AqualLifeStyle.Web.Host.dll`. It has no GitHub
-evidence or provider credentials. The production controller accepts only that
-mode, source and artifact identity. It changes only the existing Render API
-service, through the existing Render environment-variable API. It sets the
+the SHA-256 of the published `AqualLifeStyle.Web.Host.dll`; the approved digest
+is `9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67`. The
+credential-free admission job validates that identity before issuing its
+purpose-bound receipt, and production validates it again. Receiver admission
+uses the reconciled M57 history and pinned no-migration baseline rather than
+the separate completed-M55 schema-first and legacy frontend-retention checks.
+Those checks remain in the release modes for which they were defined. The
+receiver build job has no GitHub evidence or provider credentials. The
+production controller accepts only that mode, source and artifact identity.
+It changes only the existing Render API service, through the existing Render
+environment-variable API. It sets the
 receiver selector and operational worker/financial holds, leaves Yoco signing
 settings and receipt storage untouched, clears the Yoco cutover operator ID,
 requires the Render pre-deploy command
 to remain empty, and issues no migrator job or Vercel operation. The Vercel
 credential is not passed to this mode.
+Production credential validation requires Render only for this receiver path;
+the existing full and frontend release modes still require both provider
+credentials.
 
 The only accepted incumbent is Render deployment `dep-dc3skenf3r2c739j7f00`
 at revision `3de9821abed8bc57d8f86401f123f911641b734a`. Admission checks the

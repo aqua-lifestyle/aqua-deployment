@@ -391,7 +391,23 @@ export function validatePolicy(qualified, env, policy = standingPolicy) {
     (!external || (env.GITHUB_SHA === qualified.executorSha && env.GITHUB_WORKFLOW_SHA === qualified.executorSha)),
   'TRUSTED_RELEASE_CONTEXT_REQUIRED');
   requireThat(qualified.policySha256 === policyDigest(policy), 'STANDING_POLICY_CHANGED');
-  requireThat(env.RENDER_API_KEY?.trim() && env.VERCEL_TOKEN?.trim(), 'DEPLOYMENT_CREDENTIALS_REQUIRED');
+  requireThat(env.RENDER_API_KEY?.trim() &&
+    (qualified.receiverDeployment !== undefined || env.VERCEL_TOKEN?.trim()), 'DEPLOYMENT_CREDENTIALS_REQUIRED');
+}
+
+export function validateReceiverAdmissionPlan(qualified, plan, receiverBuild) {
+  if (qualified.receiverDeployment === undefined) return false;
+  validateReceiverPurpose(qualified);
+  validateReceiverBuild(receiverBuild, qualified);
+  const reconciliation = plan?.receiverHistoricalReconciliation;
+  requireThat(plan?.policySha256 === qualified.policySha256 && plan.baseline === null &&
+    plan.resume === null && Array.isArray(plan.resumeChain) && plan.resumeChain.length === 0 &&
+    plan.firstReleaseRecoveryEvidenceSha256 === null && reconciliation?.runId === '45373150714' &&
+    reconciliation.runAttempt === 1 && reconciliation.recordId === 'AQG-REC-45373150714-1' &&
+    reconciliation.purpose === receiverReleaseMode && reconciliation.currentProviderState === 'UNVERIFIED' &&
+    Array.isArray(reconciliation.priorEffects) && reconciliation.priorEffects.length === 2,
+  'RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID');
+  return true;
 }
 
 export function validateEnvironment(environment, branches) {
@@ -1265,7 +1281,8 @@ export async function evidencePlan(api, candidate, policy) {
     ...(frontendReconciliations.length ? { frontendReconciliations } : {}),
     ...(backendReleases.length ? { backendReleases } : {}),
     ...(combinedReleases.length ? { combinedReleases } : {}),
-    firstReleaseRecoveryEvidenceSha256: candidate.prospectiveRecovery || latest ? null : policy.firstReleaseRecovery.evidenceSha256,
+    firstReleaseRecoveryEvidenceSha256: candidate.receiverDeployment !== undefined ||
+      candidate.prospectiveRecovery || latest ? null : policy.firstReleaseRecovery.evidenceSha256,
     baseline: latest && !candidate.prospectiveRecovery ? await auditArtifact(api, latest, latest.run_attempt) : null,
     ...(baselinePolicyProof ? { baselinePolicyProof } : {}),
     resume: resumeChain.at(-1) ?? null, resumeChain };
@@ -1420,10 +1437,11 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   await guard();
   const plan = options.evidencePlan;
   requireThat(plan && plan.policySha256 === qualified.policySha256, 'FROZEN_EVIDENCE_PLAN_REQUIRED');
-  requireThat(objectDigest(await evidencePlan(api, qualified, policy)) === objectDigest(plan),
+  const currentPlan = await evidencePlan(api, qualified, policy);
+  requireThat(objectDigest(currentPlan) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
-  if (qualified.receiverDeployment !== undefined) {
-    validateReceiverBuild(options.receiverBuild, qualified);
+  const receiverMode = validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
+  if (receiverMode) {
     return deployReceiver(api, qualified, options.receiverBuild, report, { ...options, guard, targets,
       deploymentHistory, waitFor, validateHealth });
   }
@@ -2163,17 +2181,23 @@ export async function main(env, options = {}) {
     await validateInfrastructure(api, q, policy);
     await validateCandidateProvenance(api, q);
     const plan = await evidencePlan(api, q, policy);
+    let receiverBuild;
+    if (q.receiverDeployment !== undefined) {
+      try { receiverBuild = JSON.parse(readFileSync(env.RECEIVER_BUILD_FILE, 'utf8')); }
+      catch { throw new ReleaseFailure('RECEIVER_BUILD_IDENTITY_MISMATCH'); }
+    }
+    const receiverMode = validateReceiverAdmissionPlan(q, plan, receiverBuild);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
       options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
       verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;
-    const schemaProof = !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
+    const schemaProof = !receiverMode && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
     // Match deploy's recovery selection. prospectiveProof comes only from the
     // authenticated baseline and separate owner authorization loaded above.
     // Otherwise retain the original eligibility/compatibility readback; provider
     // credentials remain unavailable and qualification cannot authorize deployment.
-    if (q.memberRelease === undefined && q.backendSuccessor === undefined &&
+    if (!receiverMode && q.memberRelease === undefined && q.backendSuccessor === undefined &&
       !q.qualificationOnly && !plan.baseline && !prospectiveProof)
       validateFirstReleaseRecovery(options.recoveryReadback ?? approvedRecoveryReadback, q, policy, options.now, schemaProof);
     const receipt = createGitHubAdmission(q, policy, exactProof ? { ...evidence, exactSchemaEvidence: exactProof } : evidence, options.now);

@@ -266,6 +266,7 @@ jobs:
           SOURCE_DIR: ${{ runner.temp }}/source-git
           CANDIDATE_DIR: ${{ runner.temp }}/candidate
           RELEASE_REPORT: ${{ runner.temp }}/admission-report.jsonl
+          RECEIVER_BUILD_FILE: ${{ runner.temp }}/admission/receiver-build.json
         run: |
           mkdir -p "${{ runner.temp }}/admission"
           node tools/deployment/release-control.mjs admit
