@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { clients, freezeCandidate, standingPolicy, validateAdmissionJob, validateDispatchInputs, validateHealth,
   validatePolicy, validateReceiverAdmissionPlan } from './release-control.mjs';
 import { receiverAssemblySha256, receiverIncumbent, receiverReleaseMode, receiverSettings, receiverSourceSha, validateReceiverBuild,
+  receiverHistoricalReconciliationSha256, receiverHistoricalSuccessfulRelease,
   validateReceiverBaselineHealth, validateReceiverHealth, validateReceiverIncumbentDeployment,
   validateReceiverReadiness, validateReceiverReceipt, deployReceiver } from './receiver-release.mjs';
 import { targets } from './release-control.mjs';
@@ -12,9 +13,18 @@ import { runnerEnv } from './fixtures/provider.mjs';
 import { authenticatedReceiverHistory } from './fixtures/receiver-reconciliation.mjs';
 
 const digest = receiverAssemblySha256;
+const fullReleaseReceipt = Object.freeze({ ...receiverHistoricalSuccessfulRelease,
+  sourceSha: 'b8d86e5e60997483423b273d5f426c08b411f573', ciRunId: '43191377577', ciRunAttempt: 3 });
 const identity = () => ({ receiverDeployment: receiverReleaseMode, qualificationOnly: false,
   sha: receiverSourceSha, releaseRunAttempt: 1 });
 const build = () => ({ sourceSha: receiverSourceSha, artifact: 'M57-M60', assemblySha256: digest });
+const planFor = async candidate => ({ policySha256: candidate.policySha256,
+  verifiedReleases: [fullReleaseReceipt], baseline: receiverHistoricalSuccessfulRelease,
+  resume: null, resumeChain: [], firstReleaseRecoveryEvidenceSha256: null,
+  receiverHistoricalReconciliation: await authenticatedReceiverHistory(candidate) });
+const historicalAuditEvidence = Object.freeze({ successfulFullRelease: receiverHistoricalSuccessfulRelease,
+  reconciledFailedRelease: Object.freeze({ runId: '45373150714', runAttempt: 1,
+    recordId: 'AQG-REC-45373150714-1', sha256: receiverHistoricalReconciliationSha256 }) });
 const readiness = (edit = {}) => ({ status: 200, body: { contract: 'aqua.yoco-receipt-readiness', version: 1,
   status: 'Ready', buildId: receiverSourceSha, mode: 'M57-M60', receiverAssemblySha256: digest,
   appliedMigrationCount: 57, receiptStore: 'ReadVerifiedAndWritable', restrictedOperations: 'ReceiptOnly', ...edit } });
@@ -84,7 +94,9 @@ function fixture({ failHealth = false, failReadiness = false, failConfiguration 
     { ...baseline, status: failDeployment ? 'live' : 'deactivated' }] : [baseline];
   return { api, calls, audit, vars, options: { targets, guard: async () => {}, deploymentHistory: history,
     waitFor: async (read, select, good) => { const row = await read(); assert.equal(select(row), good); return row; },
-    validateHealth, evidencePlan: {}, now: () => Date.now() } };
+    validateHealth, evidencePlan: { verifiedReleases: [fullReleaseReceipt],
+      baseline: receiverHistoricalSuccessfulRelease, resume: null, resumeChain: [],
+      firstReleaseRecoveryEvidenceSha256: null }, now: () => Date.now() } };
 }
 
 test('receiver admission accepts only the approved application source and explicit artifact pin', () => {
@@ -101,15 +113,25 @@ test('receiver admission accepts only the approved application source and explic
 test('receiver admission accepts only the authenticated M57 reconciliation, receiver source and published assembly', async () => {
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
     ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
-  const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
-    firstReleaseRecoveryEvidenceSha256: null,
-    receiverHistoricalReconciliation: await authenticatedReceiverHistory(candidate) };
+  const plan = await planFor(candidate);
   assert.doesNotThrow(() => validateReceiverAdmissionPlan(candidate, plan, build()));
   assert.throws(() => validateReceiverAdmissionPlan({ ...candidate, sha: '0'.repeat(40) }, plan, build()),
     /RECEIVER_RELEASE_SCOPE_REQUIRED/);
   assert.throws(() => validateReceiverAdmissionPlan(candidate, { ...plan,
     receiverHistoricalReconciliation: { ...plan.receiverHistoricalReconciliation, recordId: 'unreconciled' } }, build()),
   /RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID/);
+  for (const altered of [
+    { ...plan, baseline: null },
+    { ...plan, baseline: { ...plan.baseline, runId: '45373150714' } },
+    { ...plan, baseline: { ...plan.baseline, artifactId: '14910512012' } },
+    { ...plan, baseline: { ...plan.baseline, sha: '0'.repeat(40) } },
+    { ...plan, verifiedReleases: [] },
+    { ...plan, policySha256: 'f'.repeat(64) },
+    { ...plan, receiverHistoricalReconciliation: undefined },
+    { ...plan, receiverHistoricalReconciliation: { ...plan.receiverHistoricalReconciliation,
+      priorEffects: [] } }
+  ]) assert.throws(() => validateReceiverAdmissionPlan(candidate, altered, build()),
+    /RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID/);
   assert.throws(() => validateReceiverAdmissionPlan(candidate, plan,
     { ...build(), assemblySha256: 'a'.repeat(64) }), /RECEIVER_BUILD_IDENTITY_MISMATCH/);
   assert.throws(() => validateReceiverAdmissionPlan(candidate, { ...plan,
@@ -160,6 +182,7 @@ test('admission requires the exact receiver build job and accepts the skipped jo
 test('successful receiver history is a distinct authenticated API-only receipt', () => {
   const common = { ...identity(), executorSha: '2'.repeat(40), releaseRunId: '456', releaseRunAttempt: 1,
     policySha256: '3'.repeat(64), receiverAssemblySha256: digest,
+    receiverHistoricalEvidence: historicalAuditEvidence,
     incumbentRenderDeployId: receiverIncumbent.renderDeployId, incumbentRevision: receiverIncumbent.revision,
     incumbentDatabaseResourceId: receiverIncumbent.databaseResourceId,
     m57EvidenceRecord: receiverIncumbent.m57Readback.record,
@@ -188,6 +211,14 @@ test('successful receiver history is a distinct authenticated API-only receipt',
   assert.throws(() => validateReceiverReceipt(rows.map((row, index) => index === 4 ?
     { ...row, appliedMigrationCount: 58 } : row), descriptor,
   ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), /RECEIVER_AUDIT_UNVERIFIABLE/);
+  for (const receiverHistoricalEvidence of [undefined,
+    { ...historicalAuditEvidence, successfulFullRelease: { ...fullReleaseReceipt, runId: '45373150714' } },
+    { ...historicalAuditEvidence, reconciledFailedRelease: { ...historicalAuditEvidence.reconciledFailedRelease,
+      runId: '43429695806' } }]) {
+    const altered = rows.map(row => ({ ...row, receiverHistoricalEvidence }));
+    assert.throws(() => validateReceiverReceipt(altered, descriptor,
+      ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), /RECEIVER_AUDIT_UNVERIFIABLE/);
+  }
 });
 
 test('unsupported provider configuration writes are rejected before any request', async () => {
@@ -214,11 +245,10 @@ test('approved candidate passes authenticated M57 admission, deploys from FullV2
   const f = fixture();
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
     ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
-  const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
-    firstReleaseRecoveryEvidenceSha256: null,
-    receiverHistoricalReconciliation: await authenticatedReceiverHistory(candidate) };
+  const plan = await planFor(candidate);
   validateReceiverAdmissionPlan(candidate, plan, build());
-  await deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options);
+  f.options.evidencePlan = plan;
+  await deployReceiver(f.api, candidate, build(), row => f.audit.push(row), f.options);
   for (const [key, value] of Object.entries(receiverSettings)) assert.equal(f.vars.get(key), value);
   assert.equal(f.calls.filter(row => row[0] === 'deploy').length, 1);
   assert.equal(f.calls.filter(row => row[0] === 'render' && row[1].includes('/jobs')).length, 0);
@@ -239,6 +269,12 @@ test('approved candidate passes authenticated M57 admission, deploys from FullV2
     row.receiverAssemblySha256 === receiverAssemblySha256 && row.paymentAvailability === 'Held' &&
     row.receiptStore === 'ReadVerifiedAndWritable' && row.restrictedOperations === 'ReceiptOnly' &&
     row.appliedMigrationCount === 57));
+  assert.equal(f.audit.every(row => JSON.stringify(row.receiverHistoricalEvidence) ===
+    JSON.stringify(historicalAuditEvidence)), true);
+  const receiptRows = f.audit.map(row => ({ ...row, ...candidate }));
+  assert.equal(validateReceiverReceipt(receiptRows, { runId: candidate.releaseRunId,
+    runAttempt: candidate.releaseRunAttempt, sha: candidate.executorSha },
+  ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']).renderDeployId, 'dep-receiver');
 });
 
 test('the incumbent admission is bound to the authenticated Render deployment and M57 evidence', () => {

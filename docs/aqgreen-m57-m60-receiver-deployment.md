@@ -13,6 +13,17 @@ authority. It leaves current provider state unverified, so the receiver's
 pinned incumbent and live Render baseline checks must still pass before any
 configuration write.
 
+The evidence plan also retains successful full release `43429695806/1` as its
+authenticated historical release baseline. That plan field is not the receiver's
+current Render baseline and does not select the deployment to replace. The
+receiver admission and execution paths validate this successful-release
+descriptor together with the reconciled failure record, then independently
+require the live Render deployment to match the receiver's pinned incumbent
+`dep-dc3skenf3r2c739j7f00` at `3de9821abed8bc57d8f86401f123f911641b734a`.
+Every receiver audit phase records both historical references separately from
+the incumbent deployment fields, so an audit cannot reinterpret the historical
+release as the current provider baseline.
+
 The receiver build job consumes the authenticated immutable source archive,
 builds the existing API Dockerfile with `AQUA_API_ARTIFACT=M57-M60` and records
 the SHA-256 of the published `AqualLifeStyle.Web.Host.dll`; the approved digest

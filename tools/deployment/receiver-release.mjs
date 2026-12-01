@@ -1,8 +1,15 @@
 import { createHash } from 'node:crypto';
+import { objectDigest } from './github-evidence.mjs';
 
 export const receiverReleaseMode = 'aqgreen-m57-m60-receiver-v1';
 export const receiverSourceSha = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
 export const receiverAssemblySha256 = '9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67';
+// This is the authenticated successful full-release history descriptor. It is
+// not the Render deployment serving when this receiver starts; that live
+// baseline is independently pinned below and re-read from Render at execution.
+export const receiverHistoricalSuccessfulRelease = Object.freeze({ runId: '43429695806',
+  runAttempt: 1, sha: 'e42e5288502085368eb1c7c9017643f63f9d2b19', artifactId: '14040001166' });
+export const receiverHistoricalReconciliationSha256 = '1e8f1f85a5a6d36f80027f0bf8ebf5f0495a9a31bdde238376f6c860633312bb';
 export const receiverIncumbent = Object.freeze({
   renderDeployId: 'dep-dc3skenf3r2c739j7f00',
   revision: '3de9821abed8bc57d8f86401f123f911641b734a',
@@ -64,6 +71,29 @@ export function validateReceiverBuild(build, identity) {
   return build;
 }
 
+export function validateReceiverHistoricalPlan(identity, plan, requireReconciliation = true) {
+  const baseline = plan?.baseline;
+  const verifiedBaseline = plan?.verifiedReleases?.find(row => row.runId === receiverHistoricalSuccessfulRelease.runId &&
+    row.runAttempt === receiverHistoricalSuccessfulRelease.runAttempt);
+  const reconciliation = plan?.receiverHistoricalReconciliation;
+  check(plan?.policySha256 === identity.policySha256 && exact(baseline,
+    ['artifactId', 'runId', 'runAttempt', 'sha']) &&
+    objectEquals(baseline, receiverHistoricalSuccessfulRelease) && verifiedBaseline &&
+    verifiedBaseline.sha === receiverHistoricalSuccessfulRelease.sha &&
+    verifiedBaseline.artifactId === receiverHistoricalSuccessfulRelease.artifactId &&
+    (!requireReconciliation || reconciliation?.runId === '45373150714' && reconciliation.runAttempt === 1 &&
+      reconciliation.recordId === 'AQG-REC-45373150714-1' &&
+      reconciliation.purpose === receiverReleaseMode && reconciliation.currentProviderState === 'UNVERIFIED' &&
+      objectDigest(reconciliation) === receiverHistoricalReconciliationSha256) &&
+    plan.resume === null && Array.isArray(plan.resumeChain) && plan.resumeChain.length === 0 &&
+    plan.firstReleaseRecoveryEvidenceSha256 === null,
+  'RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID');
+  return Object.freeze({ successfulFullRelease: receiverHistoricalSuccessfulRelease,
+    reconciledFailedRelease: Object.freeze({ runId: '45373150714',
+      runAttempt: 1, recordId: 'AQG-REC-45373150714-1',
+      sha256: receiverHistoricalReconciliationSha256 }) });
+}
+
 export function validateReceiverIncumbentDeployment(deployment, statuses) {
   const record = receiverIncumbent;
   check(deployment?.id === record.githubDeploymentId && deployment.sha === record.revision &&
@@ -112,6 +142,9 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
     'RECEIVER_AUDIT_UNVERIFIABLE');
   }
   check(hash(first.receiverAssemblySha256) && rows.every(row =>
+    objectEquals(row.receiverHistoricalEvidence, { successfulFullRelease: receiverHistoricalSuccessfulRelease,
+      reconciledFailedRelease: { runId: '45373150714', runAttempt: 1,
+        recordId: 'AQG-REC-45373150714-1', sha256: receiverHistoricalReconciliationSha256 } }) &&
     row.incumbentRenderDeployId === receiverIncumbent.renderDeployId &&
     row.incumbentRevision === receiverIncumbent.revision &&
     row.incumbentDatabaseResourceId === receiverIncumbent.databaseResourceId &&
@@ -163,8 +196,16 @@ export function validateReceiverHealth(response, revision) {
 // are never read or written. An uncertain write stops for provider reconciliation.
 export async function deployReceiver(api, identity, build, report, options) {
   validateReceiverBuild(build, identity);
+  // release-control reauthenticates and fully validates this exact plan before
+  // entering the controller. The controller still requires the pinned
+  // successful-history descriptor, but never treats it as the live Render
+  // baseline, which it reads and checks independently below.
+  validateReceiverHistoricalPlan(identity, options.evidencePlan, false);
+  const historicalEvidence = Object.freeze({ successfulFullRelease: receiverHistoricalSuccessfulRelease,
+    reconciledFailedRelease: Object.freeze({ runId: '45373150714', runAttempt: 1,
+      recordId: 'AQG-REC-45373150714-1', sha256: receiverHistoricalReconciliationSha256 }) });
   check(identity.releaseRunAttempt === 1 && !options.evidencePlan?.resume &&
-    !options.receiptRows && !options.evidencePlan?.baseline && !options.evidencePlan?.partialRenderContinuation,
+    !options.receiptRows && !options.evidencePlan?.partialRenderContinuation,
   'RECEIVER_RELEASE_NO_RESUME');
   const { targets, guard, deploymentHistory, waitFor } = options;
   const servicePath = `/services/${targets.render.id}`;
@@ -172,6 +213,7 @@ export async function deployReceiver(api, identity, build, report, options) {
   const clock = () => check((options.now ?? Date.now)() < deadline, 'RECEIVER_EXECUTION_WINDOW_EXPIRED');
   const audit = row => report({ ...row, receiverMode: receiverReleaseMode,
     sourceSha: identity.sha, receiverAssemblySha256: build.assemblySha256,
+    receiverHistoricalEvidence: historicalEvidence,
     incumbentRenderDeployId: receiverIncumbent.renderDeployId, incumbentRevision: receiverIncumbent.revision,
     incumbentDatabaseResourceId: receiverIncumbent.databaseResourceId,
     m57EvidenceRecord: receiverIncumbent.m57Readback.record,

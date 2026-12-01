@@ -9,7 +9,8 @@ import { VercelSourceDenied, approvedPublicInputs, prepareFrontend, validateFron
   validateFileDeployment, validateFileDeploymentSource, verifyObservedFileDeployment } from './vercel-source.mjs';
 import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protectedReceiverReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, validateReceiverBuild,
-  validateReceiverPurpose, validateReceiverReceipt, deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
+  validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
+  deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
 import { frontendReleaseMode, frontendReleaseRecordDigest, frontendSuccessorCandidateSha,
   validateFrontendSuccessorIdentity } from './aqgreen-frontend-source-successor.mjs';
 import { FrontendReleaseDenied, deployFrontendRelease, validateFrontendReceipt } from './frontend-release.mjs';
@@ -399,14 +400,7 @@ export function validateReceiverAdmissionPlan(qualified, plan, receiverBuild) {
   if (qualified.receiverDeployment === undefined) return false;
   validateReceiverPurpose(qualified);
   validateReceiverBuild(receiverBuild, qualified);
-  const reconciliation = plan?.receiverHistoricalReconciliation;
-  requireThat(plan?.policySha256 === qualified.policySha256 && plan.baseline === null &&
-    plan.resume === null && Array.isArray(plan.resumeChain) && plan.resumeChain.length === 0 &&
-    plan.firstReleaseRecoveryEvidenceSha256 === null && reconciliation?.runId === '45373150714' &&
-    reconciliation.runAttempt === 1 && reconciliation.recordId === 'AQG-REC-45373150714-1' &&
-    reconciliation.purpose === receiverReleaseMode && reconciliation.currentProviderState === 'UNVERIFIED' &&
-    Array.isArray(reconciliation.priorEffects) && reconciliation.priorEffects.length === 2,
-  'RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID');
+  validateReceiverHistoricalPlan(qualified, plan);
   return true;
 }
 
