@@ -9,6 +9,7 @@ import { receiverAssemblySha256, receiverIncumbent, receiverReleaseMode, receive
 import { targets } from './release-control.mjs';
 import { createGitHubAdmission } from './github-evidence.mjs';
 import { runnerEnv } from './fixtures/provider.mjs';
+import { authenticatedReceiverHistory } from './fixtures/receiver-reconciliation.mjs';
 
 const digest = receiverAssemblySha256;
 const identity = () => ({ receiverDeployment: receiverReleaseMode, qualificationOnly: false,
@@ -97,13 +98,12 @@ test('receiver admission accepts only the approved application source and explic
   assert.throws(() => validateReceiverBuild({ ...build(), assemblySha256: 'not-a-hash' }, identity()));
 });
 
-test('receiver admission accepts only the exact M57 reconciliation, receiver source and published assembly', () => {
+test('receiver admission accepts only the authenticated M57 reconciliation, receiver source and published assembly', async () => {
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
     ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
   const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
-    firstReleaseRecoveryEvidenceSha256: null, receiverHistoricalReconciliation: {
-      runId: '45373150714', runAttempt: 1, recordId: 'AQG-REC-45373150714-1',
-      purpose: receiverReleaseMode, currentProviderState: 'UNVERIFIED', priorEffects: [{}, {}] } };
+    firstReleaseRecoveryEvidenceSha256: null,
+    receiverHistoricalReconciliation: await authenticatedReceiverHistory(candidate) };
   assert.doesNotThrow(() => validateReceiverAdmissionPlan(candidate, plan, build()));
   assert.throws(() => validateReceiverAdmissionPlan({ ...candidate, sha: '0'.repeat(40) }, plan, build()),
     /RECEIVER_RELEASE_SCOPE_REQUIRED/);
@@ -210,14 +210,13 @@ test('receiver Render access is mode-gated and stays on the fixed non-secret key
   assert.equal(calls.length, 1);
 });
 
-test('approved candidate passes receiver admission, deploys from FullV2/Unavailable, and verifies receipt readiness and drain', async () => {
+test('approved candidate passes authenticated M57 admission, deploys from FullV2/Unavailable, and verifies receipt readiness and drain', async () => {
   const f = fixture();
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
     ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
   const plan = { policySha256: candidate.policySha256, baseline: null, resume: null, resumeChain: [],
-    firstReleaseRecoveryEvidenceSha256: null, receiverHistoricalReconciliation: {
-      runId: '45373150714', runAttempt: 1, recordId: 'AQG-REC-45373150714-1',
-      purpose: receiverReleaseMode, currentProviderState: 'UNVERIFIED', priorEffects: [{}, {}] } };
+    firstReleaseRecoveryEvidenceSha256: null,
+    receiverHistoricalReconciliation: await authenticatedReceiverHistory(candidate) };
   validateReceiverAdmissionPlan(candidate, plan, build());
   await deployReceiver(f.api, identity(), build(), row => f.audit.push(row), f.options);
   for (const [key, value] of Object.entries(receiverSettings)) assert.equal(f.vars.get(key), value);

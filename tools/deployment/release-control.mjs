@@ -396,6 +396,7 @@ export function validatePolicy(qualified, env, policy = standingPolicy) {
 }
 
 export function validateReceiverAdmissionPlan(qualified, plan, receiverBuild) {
+  if (qualified.receiverDeployment === undefined) return false;
   validateReceiverPurpose(qualified);
   validateReceiverBuild(receiverBuild, qualified);
   const reconciliation = plan?.receiverHistoricalReconciliation;
@@ -406,6 +407,7 @@ export function validateReceiverAdmissionPlan(qualified, plan, receiverBuild) {
     reconciliation.purpose === receiverReleaseMode && reconciliation.currentProviderState === 'UNVERIFIED' &&
     Array.isArray(reconciliation.priorEffects) && reconciliation.priorEffects.length === 2,
   'RECEIVER_ADMISSION_EVIDENCE_PLAN_INVALID');
+  return true;
 }
 
 export function validateEnvironment(environment, branches) {
@@ -1438,8 +1440,8 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   const currentPlan = await evidencePlan(api, qualified, policy);
   requireThat(objectDigest(currentPlan) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
-  if (qualified.receiverDeployment !== undefined) {
-    validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
+  const receiverMode = validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
+  if (receiverMode) {
     return deployReceiver(api, qualified, options.receiverBuild, report, { ...options, guard, targets,
       deploymentHistory, waitFor, validateHealth });
   }
@@ -2184,11 +2186,10 @@ export async function main(env, options = {}) {
       try { receiverBuild = JSON.parse(readFileSync(env.RECEIVER_BUILD_FILE, 'utf8')); }
       catch { throw new ReleaseFailure('RECEIVER_BUILD_IDENTITY_MISMATCH'); }
     }
-    if (q.receiverDeployment !== undefined) validateReceiverAdmissionPlan(q, plan, receiverBuild);
+    const receiverMode = validateReceiverAdmissionPlan(q, plan, receiverBuild);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
       options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
       verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;
-    const receiverMode = q.receiverDeployment !== undefined;
     const schemaProof = !receiverMode && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
