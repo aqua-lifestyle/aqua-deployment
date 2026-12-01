@@ -69,10 +69,13 @@ requires it to be `deactivated` and no active Render deployment to remain.
 Existing receipt rows are preserved and remain held for reconciliation; the
 executor does not resolve or discard outstanding financial work.
 
-A failed configuration readback, deployment, health, readiness or drain stops
-the one attempt. There is no retry, rollback, migration, frontend operation or
-automatic fallback. Any separately authorized fallback must first prove the
-receiver's exact M57 compatibility; unknown schema state is a stop condition.
+A failed or uncertain configuration PUT, per-key GET readback, deployment,
+health, readiness or drain stops the one attempt. The audit records each fixed
+key's PUT intent, redacted HTTP outcome and GET result without recording values.
+Acknowledgements for earlier keys remain in the durable audit if a later key
+fails. There is no retry, rollback, migration, frontend operation or automatic
+fallback. Any separately authorized fallback must first prove the receiver's
+exact M57 compatibility; unknown schema state is a stop condition.
 
 This workflow code does not execute a production deployment, change production
 configuration, apply a database migration, deploy the frontend, activate

@@ -9,6 +9,7 @@ import { validateFailedRenderReconciliation } from './historical-release-reconci
 import { validateFailedFrontendRecord } from './failed-frontend-release.mjs';
 import { readGitHubArtifact, readGitHubArtifactFiles, validateArtifact, sha256 } from './github-evidence.mjs';
 import { runtimeSettings, cleanStartRuntimeSettings, normalRuntimeSettings } from './runtime-readiness.mjs';
+import { receiverReleaseMode, receiverSettings } from './receiver-release.mjs';
 import { memberRuntimeSettings } from './member-release.mjs';
 import { inspectCommissionedBuildIdentity, inspectCommissioningDecision, inspectCommissionedDeploymentHistory,
   inspectCommissionedDeploymentIdentity, inspectCommissionedHealth, inspectCommissionedRenderService,
@@ -226,7 +227,7 @@ export async function diagnoseRenderEnvironment(env, { checkoutSha, fetcher = fe
     active.httpStatus = response.status;
     return response;
   };
-  const api = clients({ RENDER_API_KEY: env.RENDER_API_KEY }, transport);
+  const api = clients({ RENDER_API_KEY: env.RENDER_API_KEY, AQGREEN_RECEIVER_MODE: receiverReleaseMode }, transport);
   const read = async (check, key) => {
     const path = `/services/${targets.render.id}` + (key ? `/env-vars/${key}` : '');
     active = { check, ...(key ? { key } : {}), url: 'https://api.render.com/v1' + path };
@@ -238,17 +239,42 @@ export async function diagnoseRenderEnvironment(env, { checkoutSha, fetcher = fe
     if (active.httpStatus !== 200 || service?.id !== targets.render.id || service.name !== targets.render.name)
       throw Error('RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
     report({ check: active.check, httpStatus: active.httpStatus, result: 'PASS' });
-    // Preserve the production validator's exact order, including CLEAN_START's
-    // thirteenth setting. These identifiers are executor-owned, never inputs.
-    for (const [key, allowed] of Object.entries(cleanStartRuntimeSettings)) {
-      const variable = await read('environment-variable', key);
-      if (active.httpStatus !== 200 || variable?.key !== key || typeof variable.value !== 'string')
-        throw Error('RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
-      const matches = allowed.includes(variable.value);
-      valuesMatch &&= matches;
-      report({ check: active.check, key, httpStatus: active.httpStatus,
-        configurationSource: 'SERVICE_LEVEL', result: matches ? 'PASS' : 'FAIL',
-        classification: matches ? 'ALLOWLISTED_CONFIGURATION_MATCH' : 'ALLOWLISTED_CONFIGURATION_MISMATCH' });
+    // Keep the existing CLEAN_START read set and add the receiver's complete
+    // fixed allowlist. Receiver values are compared exactly and never emitted.
+    const settings = Object.freeze({ ...cleanStartRuntimeSettings, ...receiverSettings });
+    for (const [key, allowed] of Object.entries(settings)) {
+      const isReceiverSetting = Object.hasOwn(receiverSettings, key);
+      try {
+        const variable = await read('environment-variable', key);
+        if (active.httpStatus !== 200 || variable?.key !== key || typeof variable.value !== 'string') {
+          valuesMatch = false;
+          report({ check: active.check, key, httpStatus: active.httpStatus,
+            configurationSource: 'SERVICE_LEVEL', present: active.httpStatus === 200 ? 'UNKNOWN' :
+              active.httpStatus === 404 ? false : 'UNKNOWN',
+            ...(isReceiverSetting ? { approvedReceiverConfiguration: 'UNVERIFIABLE' } : {}),
+            result: 'FAIL', classification: active.httpStatus === 200 ?
+              'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED' : active.httpStatus === 404 ?
+                'SETTING_NOT_FOUND' : active.httpStatus >= 500 ? 'PROVIDER_UNAVAILABLE' : 'HTTP_REJECTED' });
+          continue;
+        }
+        const matches = isReceiverSetting ? variable.value === receiverSettings[key] : allowed.includes(variable.value);
+        valuesMatch &&= matches;
+        report({ check: active.check, key, httpStatus: active.httpStatus,
+          configurationSource: 'SERVICE_LEVEL', present: true,
+          ...(isReceiverSetting ? { approvedReceiverConfiguration: matches ? 'MATCH' : 'MISMATCH' } : {}),
+          result: matches ? 'PASS' : 'FAIL',
+          classification: matches ? 'ALLOWLISTED_CONFIGURATION_MATCH' : 'ALLOWLISTED_CONFIGURATION_MISMATCH' });
+      } catch {
+        valuesMatch = false;
+        const status = active?.httpStatus;
+        report({ check: active.check, key, ...(status === undefined ? {} : { httpStatus: status }),
+          configurationSource: 'SERVICE_LEVEL', present: status === 404 ? false : 'UNKNOWN',
+          ...(isReceiverSetting ? { approvedReceiverConfiguration: 'UNVERIFIABLE' } : {}),
+          result: 'FAIL', classification: status === undefined ? 'TRANSPORT_UNAVAILABLE' : status === 200 ?
+            'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED' : status === 404 ? 'SETTING_NOT_FOUND' : status === 401 ? 'AUTHENTICATION_REJECTED' :
+              status === 403 ? 'PERMISSION_OR_POLICY_DENIED' : status === 429 ? 'RATE_LIMITED' :
+                status >= 500 ? 'PROVIDER_UNAVAILABLE' : 'HTTP_REJECTED' });
+      }
     }
     report({ check: 'complete', result: valuesMatch ? 'PASS' : 'FAIL' });
     return valuesMatch;

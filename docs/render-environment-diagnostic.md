@@ -29,17 +29,21 @@ Only the existing protected `RENDER_API_KEY` is exposed to the diagnostic step;
 the Vercel credential is absent. The fixed command selects no deployment entrypoint.
 Existing verification and recovery observation modes retain their purposes.
 
-One diagnostic execution performs at most 14 GETs:
+One diagnostic execution performs at most 19 GETs:
 
 1. Verify the fixed Render service identity.
-2. Read the 13 ordered, executor-owned, allowlisted non-secret keys from
-   `cleanStartRuntimeSettings` through the existing per-key client boundary.
+2. Read the ordered union of the 13 `cleanStartRuntimeSettings` keys and the 13
+   fixed `receiverSettings` keys through the existing per-key client boundary.
+   This covers every receiver key while retaining the existing clean-start checks.
 
 No variable identifier, service, URL, key list or credential comes from dispatch
 input. There is no environment enumeration, secret-file read, environment-group
-read, redirect, retry, fallback or provider write. The first HTTP, format or key
-identity failure stops further requests. Value mismatches are recorded without
-their values and retain the production reader's read-all-then-validate ordering.
+read, redirect, retry, fallback or provider write. The diagnostic attempts every
+fixed per-key GET even when an earlier GET fails, so the result covers all keys.
+It reports the HTTP status, source scope, presence when established, and whether
+each receiver value matches its approved value. It records neither values nor
+provider response bodies. A mismatch or incomplete read makes the overall result
+fail.
 
 Protected job logs record only fixed classifications, approved key identifiers,
 HTTP statuses when observed, run/attempt/producer and fixed service identity.
@@ -50,10 +54,10 @@ A transport failure has no fabricated HTTP status. A 404 has no fabricated cause
 
 [Render's per-variable endpoint](https://api-docs.render.com/reference/retrieve-env-var)
 explicitly excludes variables inherited from linked environment groups. A 200
-with the expected key establishes a service-level entry. A rejection does not
-establish whether a key is missing, inherited or inaccessible; the diagnostic
-reports `configurationSource: NOT_ESTABLISHED` and
-`inheritedConfiguration: NOT_DETERMINED`.
+with the expected key establishes a present service-level entry. A 404 records
+that the key is absent from this service-level endpoint; it does not establish
+whether a value is inherited from a linked group. Other rejected, malformed or
+transport-failed reads retain unknown presence and fail closed.
 
 The group-detail API includes all environment values and secret-file content.
 It is not called or substituted for the allowlisted endpoint. If the result
