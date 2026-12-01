@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { diagnoseRenderEnvironment, providerCheckMode } from './verify-provider-credentials.mjs';
 import { cleanStartRuntimeSettings } from './runtime-readiness.mjs';
+import { receiverSettings } from './receiver-release.mjs';
 import { targets } from './release-control.mjs';
 
 const sha = 'a'.repeat(40), secret = 'diagnostic-token-canary', privateBody = 'private-response-canary';
@@ -22,21 +23,25 @@ function fixture() {
     if (url === root) return Response.json({ id: targets.render.id, name: targets.render.name });
     assert.ok(url.startsWith(root + '/env-vars/'));
     const key = url.slice((root + '/env-vars/').length);
-    assert.ok(Object.hasOwn(cleanStartRuntimeSettings, key));
-    return Response.json({ key, value: cleanStartRuntimeSettings[key][0] });
+    assert.ok(Object.hasOwn(cleanStartRuntimeSettings, key) || Object.hasOwn(receiverSettings, key));
+    return Response.json({ key, value: Object.hasOwn(receiverSettings, key) ? receiverSettings[key] :
+      cleanStartRuntimeSettings[key][0] });
   };
   const run = (read = fetcher) => diagnoseRenderEnvironment(env, { checkoutSha: sha, fetcher: read, emit: r => reports.push(r) });
   return { env, calls, reports, fetcher, run };
 }
 
-test('diagnostic uses only the fixed service and all thirteen ordered non-secret keys without Vercel credentials', async () => {
+test('diagnostic uses only fixed service GETs and covers the existing and all receiver keys without Vercel credentials', async () => {
   const f = fixture(); assert.equal(await f.run(), true);
-  const keys = Object.keys(cleanStartRuntimeSettings);
-  assert.equal(keys.length, 13);
-  assert.equal(keys.at(-1), 'App__AQGreenV2__Commissioning__AdmissionMode');
+  const keys = [...new Set([...Object.keys(cleanStartRuntimeSettings), ...Object.keys(receiverSettings)])];
+  assert.equal(Object.keys(receiverSettings).length, 13);
   assert.deepEqual(f.calls, [root, ...keys.map(k => root + '/env-vars/' + k)]);
   assert.deepEqual(f.reports.filter(r => r.key).map(r => r.key), keys);
   assert.ok(f.reports.filter(r => r.key).every(r => r.httpStatus === 200 && r.configurationSource === 'SERVICE_LEVEL'));
+  assert.deepEqual(f.reports.filter(r => r.approvedReceiverConfiguration).map(r => r.key).sort(),
+    Object.keys(receiverSettings).sort());
+  assert.ok(f.reports.filter(r => r.approvedReceiverConfiguration)
+    .every(r => r.approvedReceiverConfiguration === 'MATCH'));
   assert.ok(f.reports.every(r => r.executorSha === sha && r.runId === '123' && r.runAttempt === 1));
   assert.ok(!JSON.stringify(f.reports).includes(secret));
   assert.ok(f.reports.every(r => !Object.hasOwn(r, 'value') && !Object.hasOwn(r, 'url')));
@@ -56,8 +61,8 @@ test('untrusted context, alternate modes, missing credentials and later attempts
   assert.throws(() => providerCheckMode({ PROVIDER_CHECK_MODE: 'invalid' }), /CONTEXT_DENIED/);
 });
 
-test('each rejected variable read records its exact key and status then stops without retry or source fallback', async () => {
-  const keys = Object.keys(cleanStartRuntimeSettings);
+test('each unavailable setting read is recorded without retry while the bounded diagnostic inspects every fixed key', async () => {
+  const keys = [...new Set([...Object.keys(cleanStartRuntimeSettings), ...Object.keys(receiverSettings)])];
   for (const key of keys) {
     const f = fixture(); let failures = 0;
     assert.equal(await f.run(async (url, options) => {
@@ -67,12 +72,12 @@ test('each rejected variable read records its exact key and status then stops wi
       }
       return f.fetcher(url, options);
     }), false);
-    assert.equal(failures, 1); assert.equal(f.calls.length, keys.indexOf(key) + 2);
-    const failure = f.reports.at(-1);
+    assert.equal(failures, 1); assert.equal(f.calls.length, keys.length + 1);
+    const failure = f.reports.find(r => r.key === key);
     assert.equal(failure.key, key); assert.equal(failure.httpStatus, 404);
-    assert.equal(failure.classification, 'RESOURCE_OR_VARIABLE_UNAVAILABLE');
-    assert.equal(failure.configurationSource, 'NOT_ESTABLISHED');
-    assert.equal(failure.inheritedConfiguration, 'NOT_DETERMINED');
+    assert.equal(failure.classification, 'SETTING_NOT_FOUND');
+    assert.equal(failure.configurationSource, 'SERVICE_LEVEL');
+    assert.equal(failure.present, false);
     assert.ok(!JSON.stringify(f.reports).includes(privateBody));
     assert.ok(!JSON.stringify(f.reports).includes(secret));
   }
@@ -83,33 +88,44 @@ test('HTTP, transport, format and configuration rejections stay distinct without
     [429, 'RATE_LIMITED'], [500, 'PROVIDER_UNAVAILABLE'], [302, 'HTTP_REJECTED']];
   for (const [status, category] of cases) {
     const f = fixture();
-    assert.equal(await f.run(async () => new Response(privateBody + secret, { status })), false);
-    assert.equal(f.reports.at(-1).httpStatus, status);
-    assert.equal(f.reports.at(-1).classification, category);
+    assert.equal(await f.run(async url => url === root ? Response.json({ id: targets.render.id, name: targets.render.name }) :
+      new Response(privateBody + secret, { status })), false);
+    const setting = f.reports.find(r => r.key);
+    assert.equal(setting.httpStatus, status);
+    assert.equal(setting.classification, category);
     assert.ok(!JSON.stringify(f.reports).includes(privateBody));
   }
   const network = fixture();
-  assert.equal(await network.run(async () => { throw Error(secret + privateBody); }), false);
-  assert.equal(network.reports.at(-1).classification, 'TRANSPORT_UNAVAILABLE');
-  assert.equal(Object.hasOwn(network.reports.at(-1), 'httpStatus'), false);
+  assert.equal(await network.run(async url => {
+    if (url === root) return Response.json({ id: targets.render.id, name: targets.render.name });
+    throw Error(secret + privateBody);
+  }), false);
+  assert.equal(network.reports.find(r => r.key).classification, 'TRANSPORT_UNAVAILABLE');
+  assert.equal(Object.hasOwn(network.reports.find(r => r.key), 'httpStatus'), false);
   const malformed = fixture();
-  assert.equal(await malformed.run(async () => new Response(privateBody)), false);
-  assert.equal(malformed.reports.at(-1).classification, 'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
+  assert.equal(await malformed.run(async url => url === root ? Response.json({ id: targets.render.id, name: targets.render.name }) :
+    new Response(privateBody)), false);
+  assert.equal(malformed.reports.find(r => r.key).classification, 'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
   const changed = fixture();
   assert.equal(await changed.run((url, options) => url.endsWith('/ASPNETCORE_ENVIRONMENT') ?
     Response.json({ key: 'ASPNETCORE_ENVIRONMENT', value: privateBody }) : changed.fetcher(url, options)), false);
   assert.equal(changed.reports.find(r => r.key === 'ASPNETCORE_ENVIRONMENT').classification, 'ALLOWLISTED_CONFIGURATION_MISMATCH');
+  const receiverMismatch = fixture();
+  assert.equal(await receiverMismatch.run((url, options) => url.endsWith('/App__YocoCutover__Enabled') ?
+    Response.json({ key: 'App__YocoCutover__Enabled', value: 'false' }) : receiverMismatch.fetcher(url, options)), false);
+  const comparison = receiverMismatch.reports.find(r => r.key === 'App__YocoCutover__Enabled');
+  assert.equal(comparison.approvedReceiverConfiguration, 'MISMATCH');
+  assert.equal(Object.hasOwn(comparison, 'value'), false);
   const substituted = fixture();
   assert.equal(await substituted.run((url, options) => url.endsWith('/ASPNETCORE_ENVIRONMENT') ?
     Response.json({ key: privateBody, value: secret }) : substituted.fetcher(url, options)), false);
-  assert.equal(substituted.reports.at(-1).key, 'ASPNETCORE_ENVIRONMENT');
-  assert.equal(substituted.reports.at(-1).classification, 'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
+  assert.equal(substituted.reports.find(r => r.key === 'ASPNETCORE_ENVIRONMENT').classification, 'RESPONSE_IDENTITY_OR_SHAPE_UNVERIFIED');
   const unexpectedSuccess = fixture();
   assert.equal(await unexpectedSuccess.run((url, options) => url.endsWith('/ASPNETCORE_ENVIRONMENT') ?
     Response.json({ key: 'ASPNETCORE_ENVIRONMENT', value: 'Production' }, { status: 201 }) :
     unexpectedSuccess.fetcher(url, options)), false);
-  assert.equal(unexpectedSuccess.reports.at(-1).classification, 'HTTP_REJECTED');
-  assert.equal(unexpectedSuccess.reports.at(-1).httpStatus, 201);
+  assert.equal(unexpectedSuccess.reports.find(r => r.key === 'ASPNETCORE_ENVIRONMENT').classification, 'HTTP_REJECTED');
+  assert.equal(unexpectedSuccess.reports.find(r => r.key === 'ASPNETCORE_ENVIRONMENT').httpStatus, 201);
   for (const f of [network, malformed, changed, substituted]) for (const value of [secret, privateBody])
     assert.ok(!JSON.stringify(f.reports).includes(value));
 });

@@ -127,7 +127,10 @@ export function validateReceiverBaselineHealth(response) {
 }
 
 export function validateReceiverReceipt(rows, descriptor, identityFields) {
-  const phases = ['receiver-configuration-requesting', 'receiver-configuration-staged',
+  const phases = ['receiver-configuration-requesting', ...receiverWriteKeys.flatMap(() => [
+    'receiver-configuration-key-requesting', 'receiver-configuration-key-result',
+    'receiver-configuration-readback-requesting', 'receiver-configuration-readback-result']),
+    'receiver-configuration-staged',
     'receiver-render-requesting', 'receiver-render-requested', 'receiver-verified'];
   check(Array.isArray(rows) && rows.length === phases.length, 'RECEIVER_AUDIT_UNVERIFIABLE');
   const first = rows[0];
@@ -141,6 +144,21 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
       !('vercelDeployId' in row) && !('frontendRelease' in row) && !('backendSuccessor' in row),
     'RECEIVER_AUDIT_UNVERIFIABLE');
   }
+  check(Array.isArray(rows[0].keys) && JSON.stringify(rows[0].keys) === JSON.stringify(receiverWriteKeys) &&
+    !Object.hasOwn(rows[0], 'settings'),
+    'RECEIVER_AUDIT_UNVERIFIABLE');
+  let offset = 1;
+  for (const key of receiverWriteKeys) {
+    const [request, result, readbackRequest, readback] = rows.slice(offset, offset + 4);
+    check(request.key === key && request.operation === 'PUT' && request.payloadShape === 'value-only' &&
+      request.valueRecorded === false && result.key === key && result.requestOutcome === 'ACKNOWLEDGED' &&
+      result.requestHttpStatus === 200 && readbackRequest.key === key && readbackRequest.operation === 'GET' &&
+      readback.key === key && readback.configurationSource === 'SERVICE_LEVEL' && readback.httpStatus === 200 &&
+      readback.comparison === 'MATCH' && [request, result, readbackRequest, readback].every(row => !('value' in row)),
+    'RECEIVER_AUDIT_UNVERIFIABLE');
+    offset += 4;
+  }
+  const stagedIndex = 1 + receiverWriteKeys.length * 4;
   check(hash(first.receiverAssemblySha256) && rows.every(row =>
     objectEquals(row.receiverHistoricalEvidence, { successfulFullRelease: receiverHistoricalSuccessfulRelease,
       reconciledFailedRelease: { runId: '45373150714', runAttempt: 1,
@@ -155,19 +173,21 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
     row.m57DatabaseIdentitySha256 === receiverIncumbent.m57Readback.databaseIdentitySha256 &&
     row.m57MigrationHistorySha256 === receiverIncumbent.m57Readback.migrationHistorySha256 &&
     row.m57D10SchemaSha256 === receiverIncumbent.m57Readback.d10SchemaSha256) &&
-    objectEquals(rows[0].settings, receiverSettings) &&
-    rows[1].artifact === 'M57-M60' && rows[1].configurationEffective === 'pending_until_receiver_deployed' &&
-    rows[2].sourceSha === receiverSourceSha &&
-    /^dep-[a-z0-9]+$/.test(rows[3].renderDeployId ?? '') &&
-    rows[4].renderDeployId === rows[3].renderDeployId && rows[4].sourceSha === receiverSourceSha &&
-    rows[4].appliedMigrationCount === 57 && rows[4].restrictedOperations === 'ReceiptOnly' &&
-    rows[4].healthStatus === 'Healthy' && rows[4].paymentAvailability === 'Held' &&
-    rows[4].readinessContract === 'aqua.yoco-receipt-readiness' &&
-    rows[4].receiptStore === 'ReadVerifiedAndWritable' && rows[4].oldDeploymentStatus === 'deactivated' &&
-    /^dep-[a-z0-9]+$/.test(rows[4].drainedRenderDeployId ?? ''),
+    rows[stagedIndex].artifact === 'M57-M60' &&
+    rows[stagedIndex].configurationEffective === 'pending_until_receiver_deployed' &&
+    rows[stagedIndex + 1].sourceSha === receiverSourceSha &&
+    /^dep-[a-z0-9]+$/.test(rows[stagedIndex + 2].renderDeployId ?? '') &&
+    rows[stagedIndex + 3].renderDeployId === rows[stagedIndex + 2].renderDeployId &&
+    rows[stagedIndex + 3].sourceSha === receiverSourceSha &&
+    rows[stagedIndex + 3].appliedMigrationCount === 57 && rows[stagedIndex + 3].restrictedOperations === 'ReceiptOnly' &&
+    rows[stagedIndex + 3].healthStatus === 'Healthy' && rows[stagedIndex + 3].paymentAvailability === 'Held' &&
+    rows[stagedIndex + 3].readinessContract === 'aqua.yoco-receipt-readiness' &&
+    rows[stagedIndex + 3].receiptStore === 'ReadVerifiedAndWritable' &&
+    rows[stagedIndex + 3].oldDeploymentStatus === 'deactivated' &&
+    /^dep-[a-z0-9]+$/.test(rows[stagedIndex + 3].drainedRenderDeployId ?? ''),
   'RECEIVER_AUDIT_UNVERIFIABLE');
   return Object.freeze({ sourceSha: first.sha, assemblySha256: first.receiverAssemblySha256,
-    renderDeployId: rows[4].renderDeployId });
+    renderDeployId: rows[stagedIndex + 3].renderDeployId });
 }
 
 export function validateReceiverReadiness(response, revision, assemblySha256) {
@@ -241,17 +261,47 @@ export async function deployReceiver(api, identity, build, report, options) {
     live[0].commit?.id === receiverIncumbent.revision, 'RECEIVER_RENDER_BASELINE_UNVERIFIED');
   const health = await api.health();
   validateReceiverBaselineHealth(health);
-  const read = async key => {
-    const row = await api.render(`${servicePath}/env-vars/${key}`);
-    check(row?.key === key && typeof row.value === 'string', 'RECEIVER_CONFIGURATION_UNVERIFIED');
-    return row.value;
-  };
   await guard(); clock();
-  audit({ phase: 'receiver-configuration-requesting', settings: receiverSettings });
+  audit({ phase: 'receiver-configuration-requesting', keys: receiverWriteKeys });
   for (const [key, value] of Object.entries(receiverSettings)) {
-    await api.render(`${servicePath}/env-vars/${key}`, { value });
-    const actual = await read(key);
-    check(actual === value, 'RECEIVER_CONFIGURATION_READBACK_FAILED');
+    const path = `${servicePath}/env-vars/${key}`;
+    audit({ phase: 'receiver-configuration-key-requesting', key, operation: 'PUT',
+      payloadShape: 'value-only', valueRecorded: false });
+    let write;
+    try { write = await api.renderReceiverOutcome(path, { value }); }
+    catch (error) {
+      const outcome = error?.providerOutcome ?? { outcome: 'UNCERTAIN' };
+      audit({ phase: 'receiver-configuration-key-result', key,
+        requestOutcome: ['REJECTED', 'UNCERTAIN'].includes(outcome.outcome) ? outcome.outcome : 'UNCERTAIN',
+        ...(Number.isInteger(outcome.httpStatus) ? { requestHttpStatus: outcome.httpStatus } : {}) });
+      throw error;
+    }
+    if (write?.httpStatus !== 200) {
+      audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: 'UNCERTAIN',
+        ...(Number.isInteger(write?.httpStatus) ? { requestHttpStatus: write.httpStatus } : {}) });
+      throw new ReceiverReleaseDenied('RECEIVER_CONFIGURATION_WRITE_UNVERIFIED');
+    }
+    audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: 'ACKNOWLEDGED',
+      requestHttpStatus: write.httpStatus });
+    audit({ phase: 'receiver-configuration-readback-requesting', key, operation: 'GET' });
+    let readback;
+    try { readback = await api.renderReceiverOutcome(path); }
+    catch (error) {
+      const outcome = error?.providerOutcome ?? { outcome: 'UNCERTAIN' };
+      audit({ phase: 'receiver-configuration-readback-result', key,
+        configurationSource: 'SERVICE_LEVEL',
+        ...(Number.isInteger(outcome.httpStatus) ? { httpStatus: outcome.httpStatus } : {}),
+        comparison: outcome.outcome === 'REJECTED' ? 'READ_REJECTED' : 'READ_UNCERTAIN' });
+      throw error;
+    }
+    const validRead = readback?.httpStatus === 200 && readback.body?.key === key &&
+      typeof readback.body.value === 'string';
+    const matches = validRead && readback.body.value === value;
+    audit({ phase: 'receiver-configuration-readback-result', key,
+      configurationSource: 'SERVICE_LEVEL', ...(Number.isInteger(readback?.httpStatus) ?
+        { httpStatus: readback.httpStatus } : {}),
+      comparison: matches ? 'MATCH' : validRead ? 'MISMATCH' : 'RESPONSE_UNVERIFIED' });
+    check(matches, 'RECEIVER_CONFIGURATION_READBACK_FAILED');
   }
   audit({ phase: 'receiver-configuration-staged', artifact: 'M57-M60',
     configurationEffective: 'pending_until_receiver_deployed' });

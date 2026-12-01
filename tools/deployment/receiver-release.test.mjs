@@ -33,6 +33,7 @@ const health = (receiver = 'M57-M60', edit = {}, revision = receiverSourceSha) =
   dataProtectionKeyStoreStatus: 'Healthy', paymentAvailability: 'Held', ...edit }, recovery: null });
 
 function fixture({ failHealth = false, failReadiness = false, failConfiguration = false,
+  rejectWriteAt, uncertainWriteAt, rejectReadbackAt,
   failDeployment = false, preDeployCommand = '', baselineEdit = {} } = {}) {
   const baseline = { id: receiverIncumbent.renderDeployId, status: 'live', commit: { id: receiverIncumbent.revision } };
   const next = { id: 'dep-receiver', status: 'live', commit: { id: receiverSourceSha } };
@@ -80,6 +81,31 @@ function fixture({ failHealth = false, failReadiness = false, failConfiguration 
       if (route.endsWith('/deploys/dep-receiver')) return next;
       if (route.includes('/jobs')) throw Error('migration endpoint forbidden');
       throw Error('unexpected Render route');
+    },
+    renderReceiverOutcome: async (route, body) => {
+      calls.push(['render', route, body]);
+      const key = route.slice(route.lastIndexOf('/') + 1);
+      if (body) {
+        if (key === rejectWriteAt) {
+          const error = new Error('PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY');
+          error.providerOutcome = { outcome: 'REJECTED', httpStatus: 400 };
+          throw error;
+        }
+        vars.set(key, body.value);
+        if (key === uncertainWriteAt) {
+          const error = new Error('AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY');
+          error.providerOutcome = { outcome: 'UNCERTAIN' };
+          throw error;
+        }
+        return { httpStatus: 200, body: { key, value: body.value } };
+      }
+      if (key === rejectReadbackAt) {
+        const error = new Error('PROVIDER_READ_REJECTED');
+        error.providerOutcome = { outcome: 'REJECTED', httpStatus: 503 };
+        throw error;
+      }
+      return { httpStatus: 200, body: { key, value: failConfiguration && key === 'App__FinancialOperations__Enabled' ?
+        'true' : vars.get(key) } };
     },
     health: async () => {
       if (++healthCalls === 1) return { ...health('FullV2', { paymentAvailability: 'Unavailable', ...baselineEdit },
@@ -193,7 +219,15 @@ test('successful receiver history is a distinct authenticated API-only receipt',
     m57MigrationHistorySha256: receiverIncumbent.m57Readback.migrationHistorySha256,
     m57D10SchemaSha256: receiverIncumbent.m57Readback.d10SchemaSha256 };
   const rows = [
-    { ...common, phase: 'receiver-configuration-requesting', settings: receiverSettings },
+    { ...common, phase: 'receiver-configuration-requesting', keys: Object.keys(receiverSettings) },
+    ...Object.keys(receiverSettings).flatMap(key => [
+      { ...common, phase: 'receiver-configuration-key-requesting', key, operation: 'PUT',
+        payloadShape: 'value-only', valueRecorded: false },
+      { ...common, phase: 'receiver-configuration-key-result', key, requestOutcome: 'ACKNOWLEDGED', requestHttpStatus: 200 },
+      { ...common, phase: 'receiver-configuration-readback-requesting', key, operation: 'GET' },
+      { ...common, phase: 'receiver-configuration-readback-result', key, configurationSource: 'SERVICE_LEVEL',
+        httpStatus: 200, comparison: 'MATCH' }
+    ]),
     { ...common, phase: 'receiver-configuration-staged', artifact: 'M57-M60',
       configurationEffective: 'pending_until_receiver_deployed' },
     { ...common, phase: 'receiver-render-requesting', sourceSha: receiverSourceSha },
@@ -208,7 +242,7 @@ test('successful receiver history is a distinct authenticated API-only receipt',
   assert.deepEqual(validateReceiverReceipt(rows, descriptor,
     ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), {
     sourceSha: receiverSourceSha, assemblySha256: digest, renderDeployId: 'dep-receiver' });
-  assert.throws(() => validateReceiverReceipt(rows.map((row, index) => index === 4 ?
+  assert.throws(() => validateReceiverReceipt(rows.map((row, index) => index === rows.length - 1 ?
     { ...row, appliedMigrationCount: 58 } : row), descriptor,
   ['sha', 'releaseRunId', 'releaseRunAttempt', 'executorSha', 'policySha256']), /RECEIVER_AUDIT_UNVERIFIABLE/);
   for (const receiverHistoricalEvidence of [undefined,
@@ -241,6 +275,33 @@ test('receiver Render access is mode-gated and stays on the fixed non-secret key
   assert.equal(calls.length, 1);
 });
 
+test('receiver outcome client sends the documented single-key PUT and preserves only safe HTTP outcome metadata', async () => {
+  const calls = [];
+  const api = clients({ RENDER_API_KEY: 'test', AQGREEN_RECEIVER_MODE: receiverReleaseMode }, async (url, options) => {
+    calls.push([url, options]); return Response.json({ key: 'AQUA_API_ARTIFACT', value: 'M57-M60' });
+  });
+  const route = `/services/${targets.render.id}/env-vars/AQUA_API_ARTIFACT`;
+  const result = await api.renderReceiverOutcome(route, { value: 'M57-M60' });
+  assert.equal(result.httpStatus, 200);
+  assert.deepEqual(JSON.parse(calls[0][1].body), { value: 'M57-M60' });
+  assert.equal(calls[0][1].method, 'PUT');
+  assert.equal(new URL(calls[0][0]).pathname, `/v1${route}`);
+  const rejected = clients({ RENDER_API_KEY: 'test', AQGREEN_RECEIVER_MODE: receiverReleaseMode },
+    async () => new Response('private error response', { status: 403 }));
+  await assert.rejects(rejected.renderReceiverOutcome(route, { value: 'M57-M60' }), error => {
+    assert.equal(error.message, 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY');
+    assert.deepEqual(error.providerOutcome, { outcome: 'REJECTED', httpStatus: 403 });
+    return true;
+  });
+  const uncertain = clients({ RENDER_API_KEY: 'test', AQGREEN_RECEIVER_MODE: receiverReleaseMode },
+    async () => { throw Error('private transport error'); });
+  await assert.rejects(uncertain.renderReceiverOutcome(route, { value: 'M57-M60' }), error => {
+    assert.deepEqual(error.providerOutcome, { outcome: 'UNCERTAIN' });
+    assert.equal(error.message, 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY');
+    return true;
+  });
+});
+
 test('approved candidate passes authenticated M57 admission, deploys from FullV2/Unavailable, and verifies receipt readiness and drain', async () => {
   const f = fixture();
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
@@ -256,6 +317,14 @@ test('approved candidate passes authenticated M57 admission, deploys from FullV2
   const writes = f.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/'))
     .map(row => row[1].split('/').at(-1));
   assert.deepEqual(writes.sort(), Object.keys(receiverSettings).sort());
+  const configurationRows = f.audit.filter(row => row.phase.startsWith('receiver-configuration-'));
+  assert.deepEqual(configurationRows.filter(row => row.phase === 'receiver-configuration-key-result')
+    .map(row => [row.key, row.requestOutcome, row.requestHttpStatus]),
+  Object.keys(receiverSettings).map(key => [key, 'ACKNOWLEDGED', 200]));
+  assert.deepEqual(configurationRows.filter(row => row.phase === 'receiver-configuration-readback-result')
+    .map(row => [row.key, row.httpStatus, row.comparison]),
+  Object.keys(receiverSettings).map(key => [key, 200, 'MATCH']));
+  assert.ok(configurationRows.every(row => !Object.hasOwn(row, 'value')));
   assert.equal(writes.some(key => key.startsWith('Yoco__') || key.includes('Receipt')), false);
   assert.ok(f.audit.some(row => row.phase === 'receiver-verified' && row.appliedMigrationCount === 57 &&
     row.restrictedOperations === 'ReceiptOnly'));
@@ -364,6 +433,41 @@ test('failed configuration readback stops before deployment; failed Render deplo
   assert.equal(deployment.calls.filter(row => row[0] === 'deploy').length, 1);
   assert.equal(deployment.calls.filter(row => row[0] === 'render' && row[1].includes('/jobs')).length, 0);
   assert.equal(deployment.calls.some(row => row[0] === 'vercel' || row[0] === 'uploadVercel'), false);
+});
+
+test('rejected, partially completed and uncertain configuration writes stop with every prior acknowledgement retained', async () => {
+  const keys = Object.keys(receiverSettings);
+  const partial = fixture({ rejectWriteAt: keys[2] });
+  await assert.rejects(deployReceiver(partial.api, identity(), build(), row => partial.audit.push(row), partial.options),
+    /PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY/);
+  assert.deepEqual(partial.audit.filter(row => row.phase === 'receiver-configuration-key-result')
+    .map(row => [row.key, row.requestOutcome, row.requestHttpStatus]), [
+      [keys[0], 'ACKNOWLEDGED', 200], [keys[1], 'ACKNOWLEDGED', 200], [keys[2], 'REJECTED', 400]
+    ]);
+  assert.equal(partial.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/')).length, 3);
+  assert.equal(partial.calls.some(row => row[0] === 'deploy'), false);
+  assert.equal(partial.vars.get(keys[0]), receiverSettings[keys[0]]);
+  assert.equal(partial.vars.get(keys[1]), receiverSettings[keys[1]]);
+  assert.equal(partial.vars.get(keys[2]), 'old');
+
+  const uncertain = fixture({ uncertainWriteAt: keys[1] });
+  await assert.rejects(deployReceiver(uncertain.api, identity(), build(), row => uncertain.audit.push(row), uncertain.options),
+    /AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY/);
+  assert.deepEqual(uncertain.audit.filter(row => row.phase === 'receiver-configuration-key-result')
+    .map(row => [row.key, row.requestOutcome, row.requestHttpStatus]), [
+      [keys[0], 'ACKNOWLEDGED', 200], [keys[1], 'UNCERTAIN', undefined]
+    ]);
+  assert.equal(uncertain.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/')).length, 2);
+  assert.equal(uncertain.calls.some(row => row[0] === 'deploy'), false);
+
+  const readback = fixture({ rejectReadbackAt: keys[0] });
+  await assert.rejects(deployReceiver(readback.api, identity(), build(), row => readback.audit.push(row), readback.options),
+    /PROVIDER_READ_REJECTED/);
+  assert.deepEqual(readback.audit.filter(row => row.phase === 'receiver-configuration-key-result')
+    .map(row => [row.key, row.requestOutcome]), [[keys[0], 'ACKNOWLEDGED']]);
+  assert.equal(readback.audit.find(row => row.phase === 'receiver-configuration-readback-result').comparison, 'READ_REJECTED');
+  assert.equal(readback.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/')).length, 1);
+  assert.equal(readback.calls.some(row => row[0] === 'deploy'), false);
 });
 
 test('receiver health and readiness reject wrong assembly, unsupported migration history and non-ReceiptOnly state', () => {

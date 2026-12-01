@@ -593,7 +593,7 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
     route.startsWith('/rules') ? 'governance' : route.includes('/check-runs') ? 'checks' :
     route.startsWith('/git/') || route.startsWith('/contents/') ? 'contents' :
     route.startsWith('/commits/') || route.startsWith('/pulls/') ? 'pull-request-provenance' : 'required-evidence' });
-  async function request(base, token, route, body, github, method) {
+  async function request(base, token, route, body, github, method, includeOutcome = false) {
     requireThat(token, 'PROVIDER_CREDENTIAL_UNAVAILABLE');
     let response;
     try {
@@ -604,14 +604,28 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
         ...(body ? { body: JSON.stringify(body) } : {}) });
     } catch {
       if (github) reportGitHubRead({ phase: 'github-read-failed', ...github, classification: 'TRANSPORT_UNAVAILABLE' });
-      throw new ReleaseFailure(body ? 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_FAILED');
+      const error = new ReleaseFailure(body ? 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_FAILED');
+      if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: 'UNCERTAIN' });
+      throw error;
     }
     if (!response.ok && github) reportGitHubRead({ phase: 'github-read-rejected', ...github,
       ...(Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ?
         { httpStatus: response.status } : {}) });
-    requireThat(response.ok, body ? 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_REJECTED');
-    if (response.status === 204) return undefined;
-    try { return await response.json(); } catch { throw new ReleaseFailure('INVALID_PROVIDER_RESPONSE'); }
+    if (!response.ok) {
+      const error = new ReleaseFailure(body ? 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_REJECTED');
+      if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: 'REJECTED',
+        ...(Number.isInteger(response.status) ? { httpStatus: response.status } : {}) });
+      throw error;
+    }
+    if (response.status === 204) return includeOutcome ? { httpStatus: response.status, body: undefined } : undefined;
+    try {
+      const result = await response.json();
+      return includeOutcome ? { httpStatus: response.status, body: result } : result;
+    } catch {
+      const error = new ReleaseFailure('INVALID_PROVIDER_RESPONSE');
+      if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: 'UNCERTAIN', httpStatus: response.status });
+      throw error;
+    }
   }
   const githubRead = (owner, route, body) => {
     requireThat(body === undefined, 'GITHUB_EVIDENCE_WRITE_FORBIDDEN');
@@ -720,6 +734,19 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
         body !== undefined && key !== undefined && (backendSuccessorWriteKeys.includes(key) ||
           receiverModeEnabled && receiverWriteKeys.includes(key)) ? 'PUT' : undefined);
+    },
+    // Receiver controller uses these status-preserving methods to write and
+    // read back one allowlisted key at a time. Outcomes contain provider status
+    // and parsed data only in memory; audit callers must redact values.
+    renderReceiverOutcome: (route, body) => {
+      const prefix = `/services/${targets.render.id}/env-vars/`;
+      const key = route.startsWith(prefix) ? route.slice(prefix.length) : undefined;
+      requireThat(receiverModeEnabled && key !== undefined && receiverWriteKeys.includes(key),
+        'RENDER_ENV_WRITE_FORBIDDEN');
+      requireThat(body === undefined || Object.keys(body).length === 1 && typeof body.value === 'string',
+        'RENDER_ENV_WRITE_FORBIDDEN');
+      return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
+        body === undefined ? undefined : 'PUT', true);
     },
     receiverReadiness: async (sha, assemblySha256) => {
       try { return await protectedReceiverReadiness(env, sha, assemblySha256, fetcher); }
