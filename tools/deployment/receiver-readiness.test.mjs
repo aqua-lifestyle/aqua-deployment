@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { protectedReceiverReadiness } from './runtime-readiness.mjs';
 
-const revision = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
+const revision = 'a52af868e11e46e32fda4df5936e9f76682a1625';
 const assembly = 'a'.repeat(64);
 const env = { GITHUB_REPOSITORY: 'aqua-lifestyle/aqua-deployment', GITHUB_REF: 'refs/heads/main',
   GITHUB_EVENT_NAME: 'workflow_dispatch', ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'short-lived-request-token',
