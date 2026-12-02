@@ -123,7 +123,7 @@ test('draft reconciliation, changed deployment, missing key and changed setting 
   const makeApi = missing => ({ renderReceiverOutcome: async (path, body) => {
     assert.equal(body, undefined);
     const key = path.split('/').at(-1);
-    return missing === key ? { httpStatus: 404 } : { httpStatus: 200, body: { key, value: receiverSettings[key] } };
+    return missing === key ? { httpStatus: 404 } : { httpStatus: 200, body: { key, value: receiverSettings[key] ?? 'old' } };
   }, receiverConfigurationBindings: () => assert.fail('no binding validation before non-secret state matches'),
   render: () => assert.fail('no provider writes allowed') });
   await assert.rejects(verifyReconciledReceiverState(makeApi(), candidate, { ...fact, historicalWriteOutcomes: 'NONE' }, async () => history),

@@ -265,8 +265,13 @@ export async function diagnoseRenderEnvironment(env, { checkoutSha, fetcher = fe
           result: matches ? 'PASS' : 'FAIL',
           classification: matches ? 'ALLOWLISTED_CONFIGURATION_MATCH' : 'ALLOWLISTED_CONFIGURATION_MISMATCH' });
       } catch {
-        valuesMatch = false;
         const status = active?.httpStatus;
+        if (isReceiverSetting && receiverSettings[key] === null && status === 404) {
+          report({ check: active.check, key, httpStatus: status, configurationSource: 'SERVICE_LEVEL',
+            present: false, approvedReceiverConfiguration: 'MATCH', result: 'PASS', classification: 'EXPECTED_ABSENCE' });
+          continue;
+        }
+        valuesMatch = false;
         report({ check: active.check, key, ...(status === undefined ? {} : { httpStatus: status }),
           configurationSource: 'SERVICE_LEVEL', present: status === 404 ? false : 'UNKNOWN',
           ...(isReceiverSetting ? { approvedReceiverConfiguration: 'UNVERIFIABLE' } : {}),

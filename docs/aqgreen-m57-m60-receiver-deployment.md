@@ -105,6 +105,21 @@ match the replacement issued by Render for this database, with the original logi
 retained, no connection-string override and Blueprint sync paused. Only a boolean
 binding result leaves the connection-string check. Drift stops the run.
 
+## Unset operator ID and the rejected staging attempt
+
+An absent `App__YocoCutover__OperatorUserId` grants no operator authority. Only
+that setting uses a single-variable Render DELETE (204) followed by a GET proving
+absence (404). The controller checks for environment-group fallback and paused
+Blueprint sync before writing and again before deployment. Every other key keeps
+the existing PUT and exact value readback. Missing acknowledgements or ambiguous
+outcomes stop the attempt.
+
+Run `46921319420/1` remains failed: two PUTs were acknowledged and read back,
+the operator-ID PUT returned HTTP 400, and there was no deploy request. The
+executor authenticates the retained audit and [custodian recovery attestation](https://github.com/aqua-lifestyle/aqua-deployment/pull/92#issuecomment-7351773308).
+Unproven effects stay unknown; the verified recovery state is the same baseline
+that the protected executor rechecks before its first write.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

@@ -1,8 +1,9 @@
 import { GitHubEvidenceDenied, objectDigest, readGitHubArtifact, sha256, validateArtifact } from './github-evidence.mjs';
-import { receiverIncumbent, receiverSettings, validateReceiverPurpose } from './receiver-release.mjs';
+import { receiverAbsentKey, receiverIncumbent, receiverSettings, validateReceiverPurpose } from './receiver-release.mjs';
 import { releaseCustodian } from './exact-schema-qualification.mjs';
 
 export const receiverConfigFailureRunId = '46639602592';
+export const receiverOperatorFailureRunId = '46921319420';
 const producer = 'e229c559cc769df249394d0fd87b94bce503889a';
 const failedSource = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
 const service = 'srv-d9f0k8e1a83c73d8n1b0';
@@ -84,7 +85,8 @@ export async function reconcileReceiverConfiguration(api, candidate, run, attemp
     [request, failed].every(r => r.releaseRunId === receiverConfigFailureRunId && r.releaseRunAttempt === 1 &&
       r.executorSha === producer && r.sha === failedSource && r.renderServiceId === service && r.renderDeployId === undefined) &&
     request.incumbentRenderDeployId === observed.incumbent && request.incumbentRevision === observed.revision &&
-    request.incumbentDatabaseResourceId === database && objectDigest(request.settings) === objectDigest(receiverSettings),
+    request.incumbentDatabaseResourceId === database &&
+    objectDigest(request.settings) === objectDigest({ ...receiverSettings, [receiverAbsentKey]: '' }),
   'RECEIVER_CONFIG_AUDIT_MISMATCH');
   for (const [path, expected] of Object.entries(producerDigests)) {
     const file = await api.executor(`/contents/${path}?ref=${producer}`);
@@ -95,6 +97,67 @@ export async function reconcileReceiverConfiguration(api, candidate, run, attemp
   }
   return Object.freeze({ ...observed, custodianReviewId: review.id, custodianAttestationId: comment.id,
     reconciliationSha256: proofDigest });
+}
+
+const rejectedOperatorWrite = Object.freeze({
+  runId: receiverOperatorFailureRunId, runAttempt: 1, originalConclusion: 'failure',
+  executorSha: '3bfaa0ec7e1d50ca60aaa8bfbc393bf3bdf90b2e', service, database,
+  incumbent: receiverIncumbent.renderDeployId, revision: receiverIncumbent.revision,
+  auditId: '15629121462', archiveSha256: '176cb0cbe313abeaa01aa3e963844b77f60b336886619a6909892dc9e69d4e44',
+  auditSha256: 'c33190b274b33599cd530fd46b89109a243b675fbc5605568defc1a40214fb0a',
+  recoverySha256: '083297f48426527ad00601a22b44df5dc7f45a4d4951353557733f99f526a492',
+  custodianAttestationId: 7351773308, historicalUnprovenEffects: 'UNKNOWN',
+  acknowledgedKeys: Object.freeze(['AQUA_API_ARTIFACT', 'App__YocoCutover__Enabled']),
+  rejectedKey: receiverAbsentKey, rejectedStatus: 400, deploymentRequested: false,
+  // The recovery readback matched this same signed baseline with the original URL.
+  recoveredBaselineSha256: proofDigest
+});
+
+export async function reconcileReceiverOperatorRejection(api, candidate, run, attempt, job) {
+  validateReceiverPurpose(candidate);
+  const proof = rejectedOperatorWrite;
+  check(candidate.renderServiceId === service && candidate.releaseRunAttempt === 1 && String(run.id) === proof.runId &&
+    attempt === 1 && run.run_number === 96 && run.run_attempt === 1 && run.head_sha === proof.executorSha &&
+    run.created_at === '2026-12-02T15:59:28Z' && run.status === 'completed' && run.conclusion === 'failure' &&
+    job.id === 143605809182 && job.run_id === run.id && job.run_attempt === 1 && job.name === 'Unattended recovery release' &&
+    job.status === 'completed' && job.conclusion === 'failure' && job.steps?.filter(s => s.conclusion === 'failure').length === 1 &&
+    job.steps.some(s => s.conclusion === 'failure' && s.name === 'Revalidate policy, provenance, providers and recovery before automatic deployment'),
+  'RECEIVER_OPERATOR_HISTORY_SCOPE_MISMATCH');
+  const [pr, comment, repo, metadata] = await Promise.all([
+    api.executor('/pulls/92'), api.executor(`/issues/comments/${proof.custodianAttestationId}`),
+    api.executor(''), api.executor(`/actions/artifacts/${proof.auditId}`)
+  ]);
+  check(pr?.number === 92 && pr.merged === true && pr.merge_commit_sha === proof.executorSha &&
+    pr.base?.ref === 'main' && pr.base.repo?.full_name === candidate.executorRepository &&
+    comment?.id === proof.custodianAttestationId && comment.user?.id === releaseCustodian.id &&
+    comment.user.login === releaseCustodian.login &&
+    comment.issue_url === `https://api.github.com/repos/${candidate.executorRepository}/issues/92` &&
+    comment.created_at === '2026-12-02T16:19:28Z' && comment.updated_at === comment.created_at &&
+    typeof comment.body === 'string' && sha256(comment.body) === 'aab81cf5109af63462b6779910d080f7978a17489f5247796002924b0ff0c952',
+  'RECEIVER_OPERATOR_RECOVERY_ATTESTATION_REQUIRED');
+  const desc = validateArtifact(metadata, proof.runId, proof.executorSha, `production-release-audit-${proof.runId}-1`, repo.id);
+  check(desc.id === proof.auditId && desc.digest === `sha256:${proof.archiveSha256}`, 'RECEIVER_OPERATOR_RECOVERY_AUDIT_MISMATCH');
+  const bytes = await readGitHubArtifact(api, 'executor', desc, 'release-report.jsonl');
+  check(sha256(bytes) === proof.auditSha256, 'RECEIVER_OPERATOR_RECOVERY_AUDIT_MISMATCH');
+  const rows = bytes.toString('utf8').trim().split('\n').map(JSON.parse);
+  const shape = rows.map(({ phase, key, operation, payloadShape, requestOutcome, requestHttpStatus, httpStatus, comparison, code }) =>
+    [phase, key, operation, payloadShape, requestOutcome, requestHttpStatus, httpStatus, comparison, code]);
+  const expected = [ ['receiver-configuration-requesting'], ...proof.acknowledgedKeys.flatMap(key => [
+    ['receiver-configuration-key-requesting', key, 'PUT', 'value-only'],
+    ['receiver-configuration-key-result', key, undefined, undefined, 'ACKNOWLEDGED', 200],
+    ['receiver-configuration-readback-requesting', key, 'GET'],
+    ['receiver-configuration-readback-result', key, undefined, undefined, undefined, undefined, 200, 'MATCH']
+  ]), ['receiver-configuration-key-requesting', receiverAbsentKey, 'PUT', 'value-only'],
+  ['receiver-configuration-key-result', receiverAbsentKey, undefined, undefined, 'REJECTED', 400],
+  ['failed', undefined, undefined, undefined, undefined, undefined, undefined, undefined, 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY'] ];
+  // Trim unused columns without collapsing unknown fields within an operation.
+  for (const row of shape) while (row.length && row.at(-1) === undefined) row.pop();
+  check(objectDigest(shape) === objectDigest(expected) && objectDigest(rows[0].keys) === objectDigest(observed.affectedKeys) &&
+    rows[0].incumbentRenderDeployId === proof.incumbent && rows[0].incumbentRevision === proof.revision &&
+    rows[0].incumbentDatabaseResourceId === database && rows.every(row => row.releaseRunId === proof.runId &&
+      row.releaseRunAttempt === 1 && row.executorSha === proof.executorSha && row.renderServiceId === service &&
+      row.sha === candidate.sha && row.renderDeployId === undefined), 'RECEIVER_OPERATOR_RECOVERY_AUDIT_MISMATCH');
+  return proof;
 }
 
 // Only the receiver-mode client calls this using fixed, read-only paths. The
