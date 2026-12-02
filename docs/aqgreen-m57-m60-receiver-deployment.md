@@ -120,6 +120,21 @@ executor authenticates the retained audit and [custodian recovery attestation](h
 Unproven effects stay unknown; the verified recovery state is the same baseline
 that the protected executor rechecks before its first write.
 
+## Exact reconciliation of receiver health failure 46964921979/1
+
+Run `46964921979/1` remains failed. Its authenticated audit records all 13
+configuration acknowledgements and the failed Render deployment
+`dep-dc8867qjnfac73e4a97g`, with no verified receiver or replacement-login use.
+The independent custodian's [recovery attestation](https://github.com/aqua-lifestyle/aqua-deployment/pull/93#issuecomment-7360034117)
+binds the runtime health exception and Save-only correction to the current
+readback. The incumbent and the failed deployment remain separate records.
+
+Before a new receiver write, the recovered path requires the complete deployment
+history and staged settings to match, with all six commissioning evidence keys
+absent, commissioning disabled, and the replacement database binding intact. It
+rechecks that the operator key is already absent and records that no write was
+needed. This recognition does not grant production authority.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

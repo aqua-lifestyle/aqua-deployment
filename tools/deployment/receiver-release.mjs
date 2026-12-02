@@ -152,9 +152,11 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
   for (const key of receiverWriteKeys) {
     const [request, result, readbackRequest, readback] = rows.slice(offset, offset + 4);
     const absent = receiverSettings[key] === null;
-    check(request.key === key && request.operation === (absent ? 'DELETE' : 'PUT') && request.payloadShape === (absent ? 'none' : 'value-only') &&
-      request.valueRecorded === false && result.key === key && result.requestOutcome === 'ACKNOWLEDGED' &&
-      result.requestHttpStatus === (absent ? 204 : 200) && readbackRequest.key === key && readbackRequest.operation === 'GET' &&
+    const verifiedAbsence = absent && request.operation === 'VERIFY_ABSENCE';
+    check(request.key === key && request.operation === (verifiedAbsence ? 'VERIFY_ABSENCE' : absent ? 'DELETE' : 'PUT') &&
+      request.payloadShape === (absent ? 'none' : 'value-only') &&
+      request.valueRecorded === false && result.key === key && result.requestOutcome === (verifiedAbsence ? 'ABSENT_NO_WRITE' : 'ACKNOWLEDGED') &&
+      result.requestHttpStatus === (verifiedAbsence ? 404 : absent ? 204 : 200) && readbackRequest.key === key && readbackRequest.operation === 'GET' &&
       readback.key === key && readback.configurationSource === 'SERVICE_LEVEL' && readback.httpStatus === (absent ? 404 : 200) &&
       readback.comparison === (absent ? 'ABSENT' : 'MATCH') && [request, result, readbackRequest, readback].every(row => !('value' in row)),
     'RECEIVER_AUDIT_UNVERIFIABLE');
@@ -269,10 +271,16 @@ export async function deployReceiver(api, identity, build, report, options) {
   for (const [key, value] of Object.entries(receiverSettings)) {
     const path = `${servicePath}/env-vars/${key}`;
     const absent = value === null;
-    audit({ phase: 'receiver-configuration-key-requesting', key, operation: absent ? 'DELETE' : 'PUT',
+    const verifyAbsence = absent && options.operatorAlreadyAbsent === true;
+    audit({ phase: 'receiver-configuration-key-requesting', key, operation: verifyAbsence ? 'VERIFY_ABSENCE' : absent ? 'DELETE' : 'PUT',
       payloadShape: absent ? 'none' : 'value-only', valueRecorded: false });
     let write;
-    try { write = absent ? await api.renderReceiverOutcome(path, undefined, 'DELETE') : await api.renderReceiverOutcome(path, { value }); }
+    try {
+      if (verifyAbsence) {
+        check(await api.receiverRecoverySettingAbsent(key) === true, 'RECEIVER_OPERATOR_ALREADY_ABSENT_REQUIRED');
+        write = { httpStatus: 404 };
+      } else write = absent ? await api.renderReceiverOutcome(path, undefined, 'DELETE') : await api.renderReceiverOutcome(path, { value });
+    }
     catch (error) {
       const outcome = error?.providerOutcome ?? { outcome: 'UNCERTAIN' };
       audit({ phase: 'receiver-configuration-key-result', key,
@@ -280,12 +288,12 @@ export async function deployReceiver(api, identity, build, report, options) {
         ...(Number.isInteger(outcome.httpStatus) ? { requestHttpStatus: outcome.httpStatus } : {}) });
       throw error;
     }
-    if (write?.httpStatus !== (absent ? 204 : 200)) {
+    if (write?.httpStatus !== (verifyAbsence ? 404 : absent ? 204 : 200)) {
       audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: 'UNCERTAIN',
         ...(Number.isInteger(write?.httpStatus) ? { requestHttpStatus: write.httpStatus } : {}) });
       throw new ReceiverReleaseDenied('RECEIVER_CONFIGURATION_WRITE_UNVERIFIED');
     }
-    audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: 'ACKNOWLEDGED',
+    audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: verifyAbsence ? 'ABSENT_NO_WRITE' : 'ACKNOWLEDGED',
       requestHttpStatus: write.httpStatus });
     audit({ phase: 'receiver-configuration-readback-requesting', key, operation: 'GET' });
     let readback;

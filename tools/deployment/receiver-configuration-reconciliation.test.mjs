@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { objectDigest } from './github-evidence.mjs';
 import { clients } from './release-control.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverSettings } from './receiver-release.mjs';
-import { readReceiverConfigurationBindings, reconcileReceiverConfiguration,
+import { readReceiverConfigurationBindings, reconcileReceiverConfiguration, reconcileReceiverHealthFailure, receiverRecoveryAbsentKeys,
   receiverConfigurationObservation as observation, verifyReconciledReceiverState } from './receiver-configuration-reconciliation.mjs';
 
 const candidate = { receiverDeployment: receiverReleaseMode, qualificationOnly: false, sha: receiverSourceSha,
@@ -29,6 +29,35 @@ test('an unrelated run, later attempt, or changed target cannot invoke this reco
     [{ ...candidate, renderServiceId: 'srv-unrelated' }, run, 1, job], [candidate, run, 1, { ...job, id: 41 }]]) {
     await assert.rejects(reconcileReceiverConfiguration(api, ...input, pr), /RECEIVER_CONFIG_HISTORY_SCOPE_MISMATCH/);
   }
+});
+
+test('the failed deployment reconciliation requires the exact run and independent current-state attestation', async () => {
+  const failed = { id: 46964921979, run_number: 98, run_attempt: 1, head_sha: '4396a5882cad296bf5a40c02b0da9938a1fbf940',
+    created_at: '2026-12-02T20:34:58Z', status: 'completed', conclusion: 'failure' };
+  const failedJob = { ...job, id: 143766247855, run_id: failed.id };
+  const unreachable = { executor: () => assert.fail('unexpected evidence read') };
+  await assert.rejects(reconcileReceiverHealthFailure(unreachable, candidate, failed, 2, failedJob), /RECEIVER_HEALTH_HISTORY_SCOPE_MISMATCH/);
+  await assert.rejects(reconcileReceiverHealthFailure(unreachable, candidate, { ...failed, id: failed.id + 1 }, 1, failedJob),
+    /RECEIVER_HEALTH_HISTORY_SCOPE_MISMATCH/);
+  const mocks = { executor: async path => path === '/pulls/93' ?
+    { ...pr, number: 93, merge_commit_sha: failed.head_sha } : path === '/issues/comments/7360034117' ? null : {} };
+  await assert.rejects(reconcileReceiverHealthFailure(mocks, candidate, failed, 1, failedJob), /RECEIVER_HEALTH_RECOVERY_ATTESTATION_REQUIRED/);
+});
+
+test('recovery readback uses only the exact service keys, rejects access failure, and accepts only absence', async () => {
+  let status = 404;
+  const key = receiverRecoveryAbsentKeys[0];
+  const api = clients({ RENDER_API_KEY: 'fake', AQGREEN_RECEIVER_MODE: receiverReleaseMode }, async (url, opts) => {
+    assert.equal(new URL(url).pathname, `/v1/services/${observation.service}/env-vars/${key}`);
+    assert.equal(opts.method, 'GET'); assert.equal(opts.body, undefined);
+    return Response.json({ key, value: 'present' }, { status });
+  });
+  assert.equal(await api.receiverRecoverySettingAbsent(key), true);
+  status = 200;
+  assert.equal(await api.receiverRecoverySettingAbsent(key), false);
+  status = 403;
+  await assert.rejects(api.receiverRecoverySettingAbsent(key), /PROVIDER_READ_REJECTED/);
+  await assert.rejects(api.receiverRecoverySettingAbsent('DATABASE_URL'), /RECEIVER_RECOVERY_SETTING_READ_FORBIDDEN/);
 });
 
 test('missing, substituted, stale-head, and dismissed custodian review cannot acknowledge the incident', async () => {
