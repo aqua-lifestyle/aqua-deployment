@@ -3,20 +3,25 @@ import { test } from 'node:test';
 import { objectDigest } from './github-evidence.mjs';
 import { clients } from './release-control.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverSettings } from './receiver-release.mjs';
-import { readReceiverConfigurationBindings, reconcileReceiverConfiguration, receiverConfigApprovalText,
+import { readReceiverConfigurationBindings, reconcileReceiverConfiguration,
   receiverConfigurationObservation as observation, verifyReconciledReceiverState } from './receiver-configuration-reconciliation.mjs';
 
 const candidate = { receiverDeployment: receiverReleaseMode, qualificationOnly: false, sha: receiverSourceSha,
-  executorSha: 'a'.repeat(40), renderServiceId: observation.service, releaseRunAttempt: 1 };
+  executorSha: 'af8aea418ffdc47b3bfa856636cc4652f11a8c73', executorRepository: 'aqua-lifestyle/aqua-deployment',
+  renderServiceId: observation.service, releaseRunAttempt: 1 };
 const run = { id: Number(observation.runId), run_number: 94, run_attempt: 1, head_sha: observation.producer,
   created_at: '2026-12-01T11:46:03Z', status: 'completed', conclusion: 'failure' };
 const job = { id: 142617078798, run_id: run.id, run_attempt: 1, name: 'Unattended recovery release',
   status: 'completed', conclusion: 'failure', steps: [{ conclusion: 'failure',
     name: 'Revalidate policy, provenance, providers and recovery before automatic deployment' }] };
-const pr = { number: 901, head: { sha: 'b'.repeat(40) }, merged: true, merge_commit_sha: candidate.executorSha,
-  user: { id: 86495928 }, merged_at: '2026-12-02T15:10:00Z' };
-const review = { id: 42, commit_id: pr.head.sha, state: 'APPROVED', body: receiverConfigApprovalText,
-  submitted_at: '2026-12-02T15:00:00Z', user: { login: 'aqualifestyleclub', id: 307076734 } };
+const pr = { number: 91, head: { sha: '7268bdd860306d7c08b50510920c6fc05750e156' }, merged: true,
+  merge_commit_sha: candidate.executorSha, base: { ref: 'main', repo: { full_name: candidate.executorRepository } },
+  user: { id: 86495928 }, merged_at: '2026-12-02T14:27:44Z' };
+const review = { id: 6152739365, commit_id: pr.head.sha, state: 'APPROVED', body: '',
+  submitted_at: '2026-12-02T14:27:30Z', user: { login: 'aqualifestyleclub', id: 307076734 } };
+const comment = { id: 7350113483, user: review.user, issue_url: `https://api.github.com/repos/${candidate.executorRepository}/issues/91`,
+  created_at: '2026-12-02T15:18:55Z', updated_at: '2026-12-02T15:18:55Z',
+  body: 'I approve AQGreen reconciliation 46639602592/1, digest b4e238baf1e28ba5d5c1d66ef66da7ed95557b48196157eba2308a45ec6fbb5f, for executor af8aea418ffdc47b3bfa856636cc4652f11a8c73 and Render service srv-d9f0k8e1a83c73d8n1b0. I attest to current-state readback 7a81e0ecb439ae753f3f49ab645ccf40b41bce2deeea08c1dee8a428f5fae88b; the original attempt remains failed and individual write outcomes remain unknown.' };
 
 test('an unrelated run, later attempt, or changed target cannot invoke this reconciliation', async () => {
   const api = { executor: () => assert.fail('cannot read evidence for another scope') };
@@ -37,10 +42,29 @@ test('missing, substituted, stale-head, and dismissed custodian review cannot ac
   }
 });
 
-test('an exact custodian review still cannot substitute the original audit archive', async () => {
+test('the empty-body review is necessary but an absent, edited, or rebound attestation still denies', async () => {
+  for (const reply of [null, { ...comment, id: comment.id + 1 }, { ...comment, user: { ...comment.user, id: 1 } },
+    { ...comment, issue_url: comment.issue_url.replace('/91', '/92') },
+    { ...comment, updated_at: '2026-12-02T15:19:00Z' },
+    { ...comment, created_at: review.submitted_at, updated_at: review.submitted_at },
+    { ...comment, body: comment.body.replace(candidate.executorSha, '0'.repeat(40)) },
+    { ...comment, body: comment.body.replace(observation.service, 'srv-other') },
+    { ...comment, body: comment.body.replace(observation.readbackSha256, '0'.repeat(64)) }]) {
+    const api = { executor: async path => {
+      if (path === '/pulls/91/reviews?per_page=100') return [review];
+      assert.equal(path, `/issues/comments/${comment.id}`);
+      return reply;
+    } };
+    await assert.rejects(reconcileReceiverConfiguration(api, candidate, run, 1, job, pr),
+      /RECEIVER_CONFIG_CUSTODIAN_ATTESTATION_REQUIRED/);
+  }
+});
+
+test('the original review and exact authenticated attestation still cannot substitute the audit archive', async () => {
   const repoId = 1423239668;
   const api = { executor: async path => {
     if (path.includes('/reviews?')) return [review];
+    if (path === `/issues/comments/${comment.id}`) return comment;
     if (!path) return { id: repoId };
     assert.equal(path, `/actions/artifacts/${observation.auditId}`);
     return { id: Number(observation.auditId), digest: 'sha256:' + '0'.repeat(64), expired: false, size_in_bytes: 1,
@@ -89,7 +113,8 @@ test('binding drift, missing original login, active sync, and conflicting overri
 });
 
 test('draft reconciliation, changed deployment, missing key and changed setting cannot reach a provider write', async () => {
-  const fact = { ...observation, custodianReviewId: 42, reconciliationSha256: objectDigest(observation) };
+  const fact = { ...observation, custodianReviewId: review.id, custodianAttestationId: comment.id,
+    reconciliationSha256: objectDigest(observation) };
   const history = [
     ['dep-dc3skenf3r2c739j7f00', 'live', '3de9821abed8bc57d8f86401f123f911641b734a', '2026-11-26T05:57:15.012816Z'],
     ['dep-dc3jebdg1s2s73bougq0', 'deactivated', '6c8404af96931417369f6656d6dd415ad00ddd77', '2026-11-25T19:29:49.183884Z'],
@@ -102,6 +127,8 @@ test('draft reconciliation, changed deployment, missing key and changed setting 
   }, receiverConfigurationBindings: () => assert.fail('no binding validation before non-secret state matches'),
   render: () => assert.fail('no provider writes allowed') });
   await assert.rejects(verifyReconciledReceiverState(makeApi(), candidate, { ...fact, historicalWriteOutcomes: 'NONE' }, async () => history),
+    /RECEIVER_CONFIG_RECONCILIATION_REQUIRED/);
+  await assert.rejects(verifyReconciledReceiverState(makeApi(), candidate, { ...fact, custodianAttestationId: 0 }, async () => history),
     /RECEIVER_CONFIG_RECONCILIATION_REQUIRED/);
   await assert.rejects(verifyReconciledReceiverState(makeApi(), candidate, fact, async () => [...history, { ...history[0], id: 'dep-other', status: 'queued' }]),
     /RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT/);
