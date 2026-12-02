@@ -26,7 +26,12 @@ export const receiverConfigurationObservation = Object.freeze({
 });
 const observed = receiverConfigurationObservation;
 const proofDigest = objectDigest(observed);
-export const receiverConfigApprovalText = `Approve AQGreen reconciliation ${receiverConfigFailureRunId}/1 ${proofDigest}`;
+const approvalPr = Object.freeze({ number: 91, head: '7268bdd860306d7c08b50510920c6fc05750e156',
+  merge: 'af8aea418ffdc47b3bfa856636cc4652f11a8c73', mergedAt: '2026-12-02T14:27:44Z', authorId: 86495928,
+  reviewId: 6152739365, reviewedAt: '2026-12-02T14:27:30Z' });
+const attestation = Object.freeze({ id: 7350113483, createdAt: '2026-12-02T15:18:55Z',
+  bodySha256: 'a1bf8d440f0d5c182aab4b433cade6baea7491a848d52b63616ee032afd0b0ff' });
+const attestationText = `I approve AQGreen reconciliation ${receiverConfigFailureRunId}/1, digest ${proofDigest}, for executor ${approvalPr.merge} and Render service ${service}. I attest to current-state readback ${observed.readbackSha256}; the original attempt remains failed and individual write outcomes remain unknown.`;
 const check = (value, code) => { if (!value) throw new GitHubEvidenceDenied(code); };
 const producerDigests = {
   '.github/workflows/deploy.yml': 'f370a721e0efac3e09ed91d7a5717c83d11183a260606c5460e19c8552ebc245',
@@ -47,15 +52,25 @@ export async function reconcileReceiverConfiguration(api, candidate, run, attemp
     /^[a-f0-9]{40}$/.test(approvedPr.head?.sha) && Number.isSafeInteger(approvedPr.number) && approvedPr.number > 0 &&
     approvedPr.user?.id !== releaseCustodian.id &&
     Number.isFinite(Date.parse(approvedPr.merged_at)), 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
-  const reviews = await api.executor(`/pulls/${approvedPr.number}/reviews?per_page=100`);
+  const historicalPr = approvedPr.number === approvalPr.number ? approvedPr : await api.executor(`/pulls/${approvalPr.number}`);
+  check(historicalPr?.number === approvalPr.number && historicalPr.merged === true &&
+    historicalPr.merge_commit_sha === approvalPr.merge && historicalPr.head?.sha === approvalPr.head &&
+    historicalPr.merged_at === approvalPr.mergedAt && historicalPr.user?.id === approvalPr.authorId &&
+    historicalPr.base?.ref === 'main' && historicalPr.base.repo?.full_name === candidate.executorRepository,
+  'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+  const reviews = await api.executor(`/pulls/${approvalPr.number}/reviews?per_page=100`);
   check(Array.isArray(reviews) && reviews.length < 100, 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
   const review = reviews.filter(r => r.user?.id === releaseCustodian.id && r.user.login === releaseCustodian.login &&
     r.state !== 'COMMENTED').at(-1);
-  check(review?.state === 'APPROVED' && review.commit_id === approvedPr.head.sha && typeof review.body === 'string' &&
-    review.body.trim() === receiverConfigApprovalText &&
-    Number.isSafeInteger(review.id) && review.id > 0 &&
-    Date.parse(review.submitted_at) >= Date.parse(observed.observedThrough) &&
-    Date.parse(review.submitted_at) <= Date.parse(approvedPr.merged_at), 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+  check(review?.id === approvalPr.reviewId && review.state === 'APPROVED' && review.commit_id === approvalPr.head &&
+    review.body === '' && review.submitted_at === approvalPr.reviewedAt, 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+  const comment = await api.executor(`/issues/comments/${attestation.id}`);
+  check(comment?.id === attestation.id && comment.user?.id === releaseCustodian.id && comment.user.login === releaseCustodian.login &&
+    comment.issue_url === `https://api.github.com/repos/${candidate.executorRepository}/issues/${approvalPr.number}` &&
+    comment.created_at === attestation.createdAt && comment.updated_at === attestation.createdAt &&
+    Date.parse(attestation.createdAt) > Date.parse(approvalPr.mergedAt) &&
+    comment.body === attestationText && sha256(comment.body) === attestation.bodySha256,
+  'RECEIVER_CONFIG_CUSTODIAN_ATTESTATION_REQUIRED');
 
   const repo = await api.executor('');
   const desc = validateArtifact(await api.executor(`/actions/artifacts/${observed.auditId}`), receiverConfigFailureRunId, producer,
@@ -78,7 +93,8 @@ export async function reconcileReceiverConfiguration(api, candidate, run, attemp
     const bytes = Buffer.from(file.content, 'base64');
     check(bytes.length === file.size && sha256(bytes) === expected, 'RECEIVER_CONFIG_PRODUCER_MISMATCH');
   }
-  return Object.freeze({ ...observed, custodianReviewId: review.id, reconciliationSha256: proofDigest });
+  return Object.freeze({ ...observed, custodianReviewId: review.id, custodianAttestationId: comment.id,
+    reconciliationSha256: proofDigest });
 }
 
 // Only the receiver-mode client calls this using fixed, read-only paths. The
@@ -104,8 +120,8 @@ export async function readReceiverConfigurationBindings(read) {
 
 export async function verifyReconciledReceiverState(api, candidate, fact, deploymentHistory) {
   validateReceiverPurpose(candidate);
-  const { custodianReviewId, reconciliationSha256, ...record } = fact ?? {};
-  check(candidate.renderServiceId === service && Number.isSafeInteger(custodianReviewId) && custodianReviewId > 0 &&
+  const { custodianReviewId, custodianAttestationId, reconciliationSha256, ...record } = fact ?? {};
+  check(candidate.renderServiceId === service && custodianReviewId === approvalPr.reviewId && custodianAttestationId === attestation.id &&
     reconciliationSha256 === proofDigest && objectDigest(record) === proofDigest, 'RECEIVER_CONFIG_RECONCILIATION_REQUIRED');
   const verifyHistory = async () => {
     const rows = await deploymentHistory(api, 'render');

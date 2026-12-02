@@ -92,9 +92,11 @@ payments or import data. Those actions remain separately authorized.
 
 The original attempt remains failed, with individual write outcomes unknown. The
 receiver history verifier binds the original audit, producing code and the complete
-December 2 readback to one reconciliation. The release custodian must approve the
-exact executor PR head with the canonical approval text from
-`receiver-configuration-reconciliation.mjs`; the protected merge is still required.
+December 2 readback to one reconciliation. The verifier preserves the custodian's
+original exact-head approval of PR #91, including its empty body and pre-merge
+timestamp. It separately authenticates the custodian's post-merge GitHub comment
+`7350113483` against the exact reconciliation, approved executor revision, Render
+service and readback. The current executor revision still requires a protected merge.
 
 Admission remains GitHub-only. Immediately before the first receiver write, the
 protected execution checks the observed setting and deployment digests again.
