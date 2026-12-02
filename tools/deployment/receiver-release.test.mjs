@@ -33,7 +33,7 @@ const health = (receiver = 'M57-M60', edit = {}, revision = receiverSourceSha) =
   dataProtectionKeyStoreStatus: 'Healthy', paymentAvailability: 'Held', ...edit }, recovery: null });
 
 function fixture({ failHealth = false, failReadiness = false, failConfiguration = false,
-  rejectWriteAt, uncertainWriteAt, rejectReadbackAt,
+  rejectWriteAt, uncertainWriteAt, rejectReadbackAt, fallbackAbsent = true, keepDeletedKey = false,
   failDeployment = false, preDeployCommand = '', baselineEdit = {} } = {}) {
   const baseline = { id: receiverIncumbent.renderDeployId, status: 'live', commit: { id: receiverIncumbent.revision } };
   const next = { id: 'dep-receiver', status: 'live', commit: { id: receiverSourceSha } };
@@ -82,26 +82,33 @@ function fixture({ failHealth = false, failReadiness = false, failConfiguration 
       if (route.includes('/jobs')) throw Error('migration endpoint forbidden');
       throw Error('unexpected Render route');
     },
-    renderReceiverOutcome: async (route, body) => {
-      calls.push(['render', route, body]);
+    receiverOperatorFallbackAbsent: async () => fallbackAbsent,
+    renderReceiverOutcome: async (route, body, operation) => {
+      calls.push(['render', route, body, operation]);
       const key = route.slice(route.lastIndexOf('/') + 1);
-      if (body) {
+      if (body || operation === 'DELETE') {
         if (key === rejectWriteAt) {
           const error = new Error('PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY');
           error.providerOutcome = { outcome: 'REJECTED', httpStatus: 400 };
           throw error;
         }
-        vars.set(key, body.value);
+        if (operation === 'DELETE') { if (!keepDeletedKey) vars.delete(key); }
+        else vars.set(key, body.value);
         if (key === uncertainWriteAt) {
           const error = new Error('AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY');
           error.providerOutcome = { outcome: 'UNCERTAIN' };
           throw error;
         }
-        return { httpStatus: 200, body: { key, value: body.value } };
+        return operation === 'DELETE' ? { httpStatus: 204 } : { httpStatus: 200, body: { key, value: body.value } };
       }
       if (key === rejectReadbackAt) {
         const error = new Error('PROVIDER_READ_REJECTED');
         error.providerOutcome = { outcome: 'REJECTED', httpStatus: 503 };
+        throw error;
+      }
+      if (!vars.has(key)) {
+        const error = new Error('PROVIDER_READ_REJECTED');
+        error.providerOutcome = { outcome: 'REJECTED', httpStatus: 404 };
         throw error;
       }
       return { httpStatus: 200, body: { key, value: failConfiguration && key === 'App__FinancialOperations__Enabled' ?
@@ -111,7 +118,7 @@ function fixture({ failHealth = false, failReadiness = false, failConfiguration 
       if (++healthCalls === 1) return { ...health('FullV2', { paymentAvailability: 'Unavailable', ...baselineEdit },
         baseline.commit.id), body: { ...health('FullV2', { paymentAvailability: 'Unavailable', ...baselineEdit },
           baseline.commit.id).body, ...(baselineEdit.status ? { status: baselineEdit.status } : {}) } };
-      const holdsEffective = Object.entries(receiverSettings).every(([key, value]) => effectiveVars.get(key) === value);
+      const holdsEffective = Object.entries(receiverSettings).every(([key, value]) => value === null ? !effectiveVars.has(key) : effectiveVars.get(key) === value);
       return failHealth || !holdsEffective ? health('FullV2', { paymentAvailability: 'Available' }) : health();
     },
     receiverReadiness: async () => failReadiness ? readiness({ appliedMigrationCount: 58 }) : readiness()
@@ -220,13 +227,13 @@ test('successful receiver history is a distinct authenticated API-only receipt',
     m57D10SchemaSha256: receiverIncumbent.m57Readback.d10SchemaSha256 };
   const rows = [
     { ...common, phase: 'receiver-configuration-requesting', keys: Object.keys(receiverSettings) },
-    ...Object.keys(receiverSettings).flatMap(key => [
-      { ...common, phase: 'receiver-configuration-key-requesting', key, operation: 'PUT',
-        payloadShape: 'value-only', valueRecorded: false },
-      { ...common, phase: 'receiver-configuration-key-result', key, requestOutcome: 'ACKNOWLEDGED', requestHttpStatus: 200 },
+    ...Object.entries(receiverSettings).flatMap(([key, value]) => [
+      { ...common, phase: 'receiver-configuration-key-requesting', key, operation: value === null ? 'DELETE' : 'PUT',
+        payloadShape: value === null ? 'none' : 'value-only', valueRecorded: false },
+      { ...common, phase: 'receiver-configuration-key-result', key, requestOutcome: 'ACKNOWLEDGED', requestHttpStatus: value === null ? 204 : 200 },
       { ...common, phase: 'receiver-configuration-readback-requesting', key, operation: 'GET' },
       { ...common, phase: 'receiver-configuration-readback-result', key, configurationSource: 'SERVICE_LEVEL',
-        httpStatus: 200, comparison: 'MATCH' }
+        httpStatus: value === null ? 404 : 200, comparison: value === null ? 'ABSENT' : 'MATCH' }
     ]),
     { ...common, phase: 'receiver-configuration-staged', artifact: 'M57-M60',
       configurationEffective: 'pending_until_receiver_deployed' },
@@ -302,6 +309,28 @@ test('receiver outcome client sends the documented single-key PUT and preserves 
   });
 });
 
+test('only operator-ID may be deleted, using no request body; DELETE uncertainty is never a read failure', async () => {
+  const path = `/services/${targets.render.id}/env-vars/App__YocoCutover__OperatorUserId`;
+  const makeClient = reply => clients({ RENDER_API_KEY: 'test', AQGREEN_RECEIVER_MODE: receiverReleaseMode },
+    async (url, options) => {
+      assert.equal(new URL(url).pathname, `/v1${path}`);
+      assert.equal(options.method, 'DELETE'); assert.equal(options.body, undefined);
+      return reply();
+    });
+  const api = makeClient(() => new Response(null, { status: 204 }));
+  assert.equal((await api.renderReceiverOutcome(path, undefined, 'DELETE')).httpStatus, 204);
+  assert.throws(() => api.renderReceiverOutcome(path, { value: '' }), /RENDER_ENV_WRITE_FORBIDDEN/);
+  assert.throws(() => api.render(path, { value: '' }), /RENDER_ENV_WRITE_FORBIDDEN/);
+  assert.throws(() => api.renderReceiverOutcome(path.replace(/OperatorUserId$/, 'Enabled'), undefined, 'DELETE'), /RENDER_ENV_WRITE_FORBIDDEN/);
+  const unavailable = makeClient(() => new Response(null, { status: 503 }));
+  await assert.rejects(unavailable.renderReceiverOutcome(path, undefined, 'DELETE'), error => {
+    assert.deepEqual(error.providerOutcome, { outcome: 'UNCERTAIN', httpStatus: 503 });
+    return /AMBIGUOUS_PROVIDER_POST/.test(error.message);
+  });
+  const transport = makeClient(() => { throw Error('transport lost'); });
+  await assert.rejects(transport.renderReceiverOutcome(path, undefined, 'DELETE'), /AMBIGUOUS_PROVIDER_POST/);
+});
+
 test('approved candidate passes authenticated M57 admission, deploys from FullV2/Unavailable, and verifies receipt readiness and drain', async () => {
   const f = fixture();
   const candidate = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
@@ -310,20 +339,23 @@ test('approved candidate passes authenticated M57 admission, deploys from FullV2
   validateReceiverAdmissionPlan(candidate, plan, build());
   f.options.evidencePlan = plan;
   await deployReceiver(f.api, candidate, build(), row => f.audit.push(row), f.options);
-  for (const [key, value] of Object.entries(receiverSettings)) assert.equal(f.vars.get(key), value);
+  for (const [key, value] of Object.entries(receiverSettings)) {
+    if (value === null) assert.equal(f.vars.has(key), false);
+    else assert.equal(f.vars.get(key), value);
+  }
   assert.equal(f.calls.filter(row => row[0] === 'deploy').length, 1);
   assert.equal(f.calls.filter(row => row[0] === 'render' && row[1].includes('/jobs')).length, 0);
   assert.equal(f.calls.some(row => row[0] === 'vercel' || row[0] === 'uploadVercel'), false);
-  const writes = f.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/'))
+  const writes = f.calls.filter(row => row[0] === 'render' && (row[2] || row[3] === 'DELETE') && row[1].includes('/env-vars/'))
     .map(row => row[1].split('/').at(-1));
   assert.deepEqual(writes.sort(), Object.keys(receiverSettings).sort());
   const configurationRows = f.audit.filter(row => row.phase.startsWith('receiver-configuration-'));
   assert.deepEqual(configurationRows.filter(row => row.phase === 'receiver-configuration-key-result')
     .map(row => [row.key, row.requestOutcome, row.requestHttpStatus]),
-  Object.keys(receiverSettings).map(key => [key, 'ACKNOWLEDGED', 200]));
+  Object.entries(receiverSettings).map(([key, value]) => [key, 'ACKNOWLEDGED', value === null ? 204 : 200]));
   assert.deepEqual(configurationRows.filter(row => row.phase === 'receiver-configuration-readback-result')
     .map(row => [row.key, row.httpStatus, row.comparison]),
-  Object.keys(receiverSettings).map(key => [key, 200, 'MATCH']));
+  Object.entries(receiverSettings).map(([key, value]) => [key, value === null ? 404 : 200, value === null ? 'ABSENT' : 'MATCH']));
   assert.ok(configurationRows.every(row => !Object.hasOwn(row, 'value')));
   assert.equal(writes.some(key => key.startsWith('Yoco__') || key.includes('Receipt')), false);
   assert.ok(f.audit.some(row => row.phase === 'receiver-verified' && row.appliedMigrationCount === 57 &&
@@ -444,7 +476,7 @@ test('rejected, partially completed and uncertain configuration writes stop with
     .map(row => [row.key, row.requestOutcome, row.requestHttpStatus]), [
       [keys[0], 'ACKNOWLEDGED', 200], [keys[1], 'ACKNOWLEDGED', 200], [keys[2], 'REJECTED', 400]
     ]);
-  assert.equal(partial.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/')).length, 3);
+  assert.equal(partial.calls.filter(row => row[0] === 'render' && (row[2] || row[3] === 'DELETE') && row[1].includes('/env-vars/')).length, 3);
   assert.equal(partial.calls.some(row => row[0] === 'deploy'), false);
   assert.equal(partial.vars.get(keys[0]), receiverSettings[keys[0]]);
   assert.equal(partial.vars.get(keys[1]), receiverSettings[keys[1]]);
@@ -468,6 +500,18 @@ test('rejected, partially completed and uncertain configuration writes stop with
   assert.equal(readback.audit.find(row => row.phase === 'receiver-configuration-readback-result').comparison, 'READ_REJECTED');
   assert.equal(readback.calls.filter(row => row[0] === 'render' && row[2] && row[1].includes('/env-vars/')).length, 1);
   assert.equal(readback.calls.some(row => row[0] === 'deploy'), false);
+});
+
+test('fallback presence and a DELETE whose key still reads back present both stop before deployment', async () => {
+  const fallback = fixture({ fallbackAbsent: false });
+  await assert.rejects(deployReceiver(fallback.api, identity(), build(), row => fallback.audit.push(row), fallback.options),
+    /RECEIVER_OPERATOR_FALLBACK_UNVERIFIED/);
+  assert.equal(fallback.audit.length, 0);
+  const present = fixture({ keepDeletedKey: true });
+  await assert.rejects(deployReceiver(present.api, identity(), build(), row => present.audit.push(row), present.options),
+    /RECEIVER_CONFIGURATION_READBACK_FAILED/);
+  assert.equal(present.calls.some(row => row[0] === 'deploy'), false);
+  assert.equal(present.audit.at(-1).comparison, 'MISMATCH');
 });
 
 test('receiver health and readiness reject wrong assembly, unsupported migration history and non-ReceiptOnly state', () => {

@@ -24,6 +24,7 @@ function fixture() {
     assert.ok(url.startsWith(root + '/env-vars/'));
     const key = url.slice((root + '/env-vars/').length);
     assert.ok(Object.hasOwn(cleanStartRuntimeSettings, key) || Object.hasOwn(receiverSettings, key));
+    if (receiverSettings[key] === null) return new Response(null, { status: 404 });
     return Response.json({ key, value: Object.hasOwn(receiverSettings, key) ? receiverSettings[key] :
       cleanStartRuntimeSettings[key][0] });
   };
@@ -37,7 +38,8 @@ test('diagnostic uses only fixed service GETs and covers the existing and all re
   assert.equal(Object.keys(receiverSettings).length, 13);
   assert.deepEqual(f.calls, [root, ...keys.map(k => root + '/env-vars/' + k)]);
   assert.deepEqual(f.reports.filter(r => r.key).map(r => r.key), keys);
-  assert.ok(f.reports.filter(r => r.key).every(r => r.httpStatus === 200 && r.configurationSource === 'SERVICE_LEVEL'));
+  assert.ok(f.reports.filter(r => r.key).every(r => r.httpStatus === (receiverSettings[r.key] === null ? 404 : 200) &&
+    r.configurationSource === 'SERVICE_LEVEL'));
   assert.deepEqual(f.reports.filter(r => r.approvedReceiverConfiguration).map(r => r.key).sort(),
     Object.keys(receiverSettings).sort());
   assert.ok(f.reports.filter(r => r.approvedReceiverConfiguration)
@@ -63,7 +65,7 @@ test('untrusted context, alternate modes, missing credentials and later attempts
 
 test('each unavailable setting read is recorded without retry while the bounded diagnostic inspects every fixed key', async () => {
   const keys = [...new Set([...Object.keys(cleanStartRuntimeSettings), ...Object.keys(receiverSettings)])];
-  for (const key of keys) {
+  for (const key of keys.filter(key => receiverSettings[key] !== null)) {
     const f = fixture(); let failures = 0;
     assert.equal(await f.run(async (url, options) => {
       if (url === root + '/env-vars/' + key) {

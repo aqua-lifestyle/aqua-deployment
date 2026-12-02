@@ -8,11 +8,11 @@ import { AttestationDenied, verifyPrototypeAttestation } from './authorization-a
 import { VercelSourceDenied, approvedPublicInputs, prepareFrontend, validateFrontendProof, fileDeploymentBody,
   validateFileDeployment, validateFileDeploymentSource, verifyObservedFileDeployment } from './vercel-source.mjs';
 import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protectedReceiverReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
-import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, validateReceiverBuild,
+import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, receiverAbsentKey, validateReceiverBuild,
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
 import { receiverConfigFailureRunId, reconcileReceiverConfiguration, readReceiverConfigurationBindings,
-  verifyReconciledReceiverState } from './receiver-configuration-reconciliation.mjs';
+  verifyReconciledReceiverState, receiverOperatorFailureRunId, reconcileReceiverOperatorRejection } from './receiver-configuration-reconciliation.mjs';
 import { frontendReleaseMode, frontendReleaseRecordDigest, frontendSuccessorCandidateSha,
   validateFrontendSuccessorIdentity } from './aqgreen-frontend-source-successor.mjs';
 import { FrontendReleaseDenied, deployFrontendRelease, validateFrontendReceipt } from './frontend-release.mjs';
@@ -598,6 +598,7 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
     route.startsWith('/commits/') || route.startsWith('/pulls/') ? 'pull-request-provenance' : 'required-evidence' });
   async function request(base, token, route, body, github, method, includeOutcome = false) {
     requireThat(token, 'PROVIDER_CREDENTIAL_UNAVAILABLE');
+    const mutating = Boolean(body) || method === 'DELETE';
     let response;
     try {
       response = await fetcher(base + route, { method: method ?? (body ? 'POST' : 'GET'), redirect: 'error',
@@ -607,7 +608,7 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
         ...(body ? { body: JSON.stringify(body) } : {}) });
     } catch {
       if (github) reportGitHubRead({ phase: 'github-read-failed', ...github, classification: 'TRANSPORT_UNAVAILABLE' });
-      const error = new ReleaseFailure(body ? 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_FAILED');
+      const error = new ReleaseFailure(mutating ? 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_FAILED');
       if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: 'UNCERTAIN' });
       throw error;
     }
@@ -615,8 +616,10 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       ...(Number.isInteger(response.status) && response.status >= 100 && response.status <= 599 ?
         { httpStatus: response.status } : {}) });
     if (!response.ok) {
-      const error = new ReleaseFailure(body ? 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_REJECTED');
-      if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: 'REJECTED',
+      const uncertain = method === 'DELETE' && response.status >= 500;
+      const error = new ReleaseFailure(uncertain ? 'AMBIGUOUS_PROVIDER_POST_INSPECT_BEFORE_RETRY' :
+        mutating ? 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY' : 'PROVIDER_READ_REJECTED');
+      if (includeOutcome) error.providerOutcome = Object.freeze({ outcome: uncertain ? 'UNCERTAIN' : 'REJECTED',
         ...(Number.isInteger(response.status) ? { httpStatus: response.status } : {}) });
       throw error;
     }
@@ -730,8 +733,8 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
             Object.hasOwn(memberRuntimeSettings, key) ||
             backendSuccessorReadKeys.includes(key) || receiverModeEnabled && receiverWriteKeys.includes(key),
           'SECRET_BEARING_RENDER_READ_FORBIDDEN');
-        else
-          requireThat(backendSuccessorWriteKeys.includes(key) || receiverModeEnabled && receiverWriteKeys.includes(key),
+         else
+          requireThat(backendSuccessorWriteKeys.includes(key) || receiverModeEnabled && key !== receiverAbsentKey && receiverWriteKeys.includes(key),
             'RENDER_ENV_WRITE_FORBIDDEN');
       }
       return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
@@ -741,15 +744,29 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
     // Receiver controller uses these status-preserving methods to write and
     // read back one allowlisted key at a time. Outcomes contain provider status
     // and parsed data only in memory; audit callers must redact values.
-    renderReceiverOutcome: (route, body) => {
+    renderReceiverOutcome: (route, body, operation) => {
       const prefix = `/services/${targets.render.id}/env-vars/`;
       const key = route.startsWith(prefix) ? route.slice(prefix.length) : undefined;
       requireThat(receiverModeEnabled && key !== undefined && receiverWriteKeys.includes(key),
         'RENDER_ENV_WRITE_FORBIDDEN');
-      requireThat(body === undefined || Object.keys(body).length === 1 && typeof body.value === 'string',
+      requireThat(operation === 'DELETE' ? key === receiverAbsentKey && body === undefined :
+        operation === undefined && (body === undefined || key !== receiverAbsentKey && body &&
+          Object.keys(body).length === 1 && typeof body.value === 'string'),
         'RENDER_ENV_WRITE_FORBIDDEN');
       return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
-        body === undefined ? undefined : 'PUT', true);
+        operation ?? (body === undefined ? undefined : 'PUT'), true);
+    },
+    receiverOperatorFallbackAbsent: async () => {
+      requireThat(receiverModeEnabled, 'RECEIVER_OPERATOR_FALLBACK_UNVERIFIED');
+      const owner = 'tea-d9f04nrtqb8s73bbhj90';
+      const [service, groups, blueprint] = await Promise.all([
+        request('https://api.render.com/v1', env.RENDER_API_KEY, `/services/${targets.render.id}`),
+        request('https://api.render.com/v1', env.RENDER_API_KEY, `/env-groups?ownerId=${owner}&limit=1`),
+        request('https://api.render.com/v1', env.RENDER_API_KEY, '/blueprints/exs-d9f05m741pts73fom2d0')
+      ]);
+      return service?.id === targets.render.id && service.ownerId === owner && blueprint?.status === 'paused' &&
+        blueprint.autoSync === false && blueprint.resources?.some(x => x.id === service.id) &&
+        Array.isArray(groups) && groups.length === 0;
     },
     receiverConfigurationBindings: () => {
       requireThat(receiverModeEnabled, 'RENDER_ENV_WRITE_FORBIDDEN');
@@ -1180,6 +1197,10 @@ export async function evidencePlan(api, candidate, policy) {
       if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverConfigFailureRunId) {
         const approvedPr = await validateExecutorApproval(api, candidate, policy);
         historicalReconciliations.push(await reconcileReceiverConfiguration(api, candidate, run, attempt, production, approvedPr));
+        continue;
+      }
+      if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverOperatorFailureRunId) {
+        historicalReconciliations.push(await reconcileReceiverOperatorRejection(api, candidate, run, attempt, production));
         continue;
       }
       if (candidate.prospectiveRecovery && String(run.id) === prospectiveRecovery.incompleteReleaseRunId) {

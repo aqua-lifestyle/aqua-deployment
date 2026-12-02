@@ -29,10 +29,11 @@ export const receiverIncumbent = Object.freeze({
     d10SchemaSha256: '27c55cd3dfbb93319aeeb17b463912fc7c366367a056aee7d0fc7aa629ad3664'
   })
 });
+export const receiverAbsentKey = 'App__YocoCutover__OperatorUserId';
 export const receiverSettings = Object.freeze({
   AQUA_API_ARTIFACT: 'M57-M60',
   'App__YocoCutover__Enabled': 'true',
-  'App__YocoCutover__OperatorUserId': '',
+  [receiverAbsentKey]: null,
   'App__BackgroundJobs__Enabled': 'false',
   'App__WeeklyCommissions__Enabled': 'false',
   'App__EntryMonthlyObligations__Enabled': 'false',
@@ -150,11 +151,12 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
   let offset = 1;
   for (const key of receiverWriteKeys) {
     const [request, result, readbackRequest, readback] = rows.slice(offset, offset + 4);
-    check(request.key === key && request.operation === 'PUT' && request.payloadShape === 'value-only' &&
+    const absent = receiverSettings[key] === null;
+    check(request.key === key && request.operation === (absent ? 'DELETE' : 'PUT') && request.payloadShape === (absent ? 'none' : 'value-only') &&
       request.valueRecorded === false && result.key === key && result.requestOutcome === 'ACKNOWLEDGED' &&
-      result.requestHttpStatus === 200 && readbackRequest.key === key && readbackRequest.operation === 'GET' &&
-      readback.key === key && readback.configurationSource === 'SERVICE_LEVEL' && readback.httpStatus === 200 &&
-      readback.comparison === 'MATCH' && [request, result, readbackRequest, readback].every(row => !('value' in row)),
+      result.requestHttpStatus === (absent ? 204 : 200) && readbackRequest.key === key && readbackRequest.operation === 'GET' &&
+      readback.key === key && readback.configurationSource === 'SERVICE_LEVEL' && readback.httpStatus === (absent ? 404 : 200) &&
+      readback.comparison === (absent ? 'ABSENT' : 'MATCH') && [request, result, readbackRequest, readback].every(row => !('value' in row)),
     'RECEIVER_AUDIT_UNVERIFIABLE');
     offset += 4;
   }
@@ -262,13 +264,15 @@ export async function deployReceiver(api, identity, build, report, options) {
   const health = await api.health();
   validateReceiverBaselineHealth(health);
   await guard(); clock();
+  check(await api.receiverOperatorFallbackAbsent() === true, 'RECEIVER_OPERATOR_FALLBACK_UNVERIFIED');
   audit({ phase: 'receiver-configuration-requesting', keys: receiverWriteKeys });
   for (const [key, value] of Object.entries(receiverSettings)) {
     const path = `${servicePath}/env-vars/${key}`;
-    audit({ phase: 'receiver-configuration-key-requesting', key, operation: 'PUT',
-      payloadShape: 'value-only', valueRecorded: false });
+    const absent = value === null;
+    audit({ phase: 'receiver-configuration-key-requesting', key, operation: absent ? 'DELETE' : 'PUT',
+      payloadShape: absent ? 'none' : 'value-only', valueRecorded: false });
     let write;
-    try { write = await api.renderReceiverOutcome(path, { value }); }
+    try { write = absent ? await api.renderReceiverOutcome(path, undefined, 'DELETE') : await api.renderReceiverOutcome(path, { value }); }
     catch (error) {
       const outcome = error?.providerOutcome ?? { outcome: 'UNCERTAIN' };
       audit({ phase: 'receiver-configuration-key-result', key,
@@ -276,7 +280,7 @@ export async function deployReceiver(api, identity, build, report, options) {
         ...(Number.isInteger(outcome.httpStatus) ? { requestHttpStatus: outcome.httpStatus } : {}) });
       throw error;
     }
-    if (write?.httpStatus !== 200) {
+    if (write?.httpStatus !== (absent ? 204 : 200)) {
       audit({ phase: 'receiver-configuration-key-result', key, requestOutcome: 'UNCERTAIN',
         ...(Number.isInteger(write?.httpStatus) ? { requestHttpStatus: write.httpStatus } : {}) });
       throw new ReceiverReleaseDenied('RECEIVER_CONFIGURATION_WRITE_UNVERIFIED');
@@ -288,24 +292,28 @@ export async function deployReceiver(api, identity, build, report, options) {
     try { readback = await api.renderReceiverOutcome(path); }
     catch (error) {
       const outcome = error?.providerOutcome ?? { outcome: 'UNCERTAIN' };
-      audit({ phase: 'receiver-configuration-readback-result', key,
-        configurationSource: 'SERVICE_LEVEL',
-        ...(Number.isInteger(outcome.httpStatus) ? { httpStatus: outcome.httpStatus } : {}),
-        comparison: outcome.outcome === 'REJECTED' ? 'READ_REJECTED' : 'READ_UNCERTAIN' });
-      throw error;
+      if (absent && outcome.outcome === 'REJECTED' && outcome.httpStatus === 404) readback = { httpStatus: 404 };
+      else {
+        audit({ phase: 'receiver-configuration-readback-result', key,
+          configurationSource: 'SERVICE_LEVEL',
+          ...(Number.isInteger(outcome.httpStatus) ? { httpStatus: outcome.httpStatus } : {}),
+          comparison: outcome.outcome === 'REJECTED' ? 'READ_REJECTED' : 'READ_UNCERTAIN' });
+        throw error;
+      }
     }
     const validRead = readback?.httpStatus === 200 && readback.body?.key === key &&
       typeof readback.body.value === 'string';
-    const matches = validRead && readback.body.value === value;
+    const matches = absent ? readback?.httpStatus === 404 : validRead && readback.body.value === value;
     audit({ phase: 'receiver-configuration-readback-result', key,
       configurationSource: 'SERVICE_LEVEL', ...(Number.isInteger(readback?.httpStatus) ?
         { httpStatus: readback.httpStatus } : {}),
-      comparison: matches ? 'MATCH' : validRead ? 'MISMATCH' : 'RESPONSE_UNVERIFIED' });
+      comparison: matches ? (absent ? 'ABSENT' : 'MATCH') : validRead ? 'MISMATCH' : 'RESPONSE_UNVERIFIED' });
     check(matches, 'RECEIVER_CONFIGURATION_READBACK_FAILED');
   }
   audit({ phase: 'receiver-configuration-staged', artifact: 'M57-M60',
     configurationEffective: 'pending_until_receiver_deployed' });
   await guard(); clock();
+  check(await api.receiverOperatorFallbackAbsent() === true, 'RECEIVER_OPERATOR_FALLBACK_UNVERIFIED');
   const before = await deploymentHistory(api, 'render');
   check(before.filter(row => row.status === 'live').length === 1 &&
     before.some(row => row.id === live[0].id && row.status === 'live' && row.commit?.id === live[0].commit?.id) &&
