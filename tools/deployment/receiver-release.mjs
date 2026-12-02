@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { objectDigest } from './github-evidence.mjs';
 
 export const receiverReleaseMode = 'aqgreen-m57-m60-receiver-v1';
-export const receiverSourceSha = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
+export const receiverSourceSha = 'a52af868e11e46e32fda4df5936e9f76682a1625';
 export const receiverAssemblySha256 = '9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67';
 // This is the authenticated successful full-release history descriptor. It is
 // not the Render deployment serving when this receiver starts; that live

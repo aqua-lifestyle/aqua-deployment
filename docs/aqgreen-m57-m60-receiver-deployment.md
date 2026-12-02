@@ -2,7 +2,10 @@
 
 `aqgreen-m57-m60-receiver-v1` extends the existing protected `deploy.yml`
 workflow and release controller for the single approved application source
-`7b1884822d7fbef20f7c958ac06dfab9a149cc29`. It retains normal current-main
+`a52af868e11e46e32fda4df5936e9f76682a1625`. The source pin was requalified
+from `7b1884822d7fbef20f7c958ac06dfab9a149cc29`; the added M58-M60 command is
+in the Migrator assembly, and an exact-archive build reproduced the existing
+Web Host assembly digest below. It retains normal current-main
 CI, merged-source provenance, mandatory security evidence, admission receipts,
 release history, protected-main checks and single-flight serialization.
 Receiver admission also reuses the existing authenticated reconciliation of
@@ -28,6 +31,10 @@ The receiver build job consumes the authenticated immutable source archive,
 builds the existing API Dockerfile with `AQUA_API_ARTIFACT=M57-M60` and records
 the SHA-256 of the published `AqualLifeStyle.Web.Host.dll`; the approved digest
 is `9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67`. The
+committed M58–M60 SQL command is in the Migrator assembly, not the Web Host
+assembly; a build from the exact receiver archive reproduced this host digest
+while the Migrator contains `--aqgreen-m58-m60-sql` and its two target
+environment-variable checks. The
 credential-free admission job validates that identity before issuing its
 purpose-bound receipt, and production validates it again. Receiver admission
 uses the reconciled M57 history and pinned no-migration baseline rather than
@@ -80,3 +87,50 @@ exact M57 compatibility; unknown schema state is a stop condition.
 This workflow code does not execute a production deployment, change production
 configuration, apply a database migration, deploy the frontend, activate
 payments or import data. Those actions remain separately authorized.
+
+## Post-receiver M58-M60 one-off job
+
+The receiver controller remains migration- and job-free. The M58-M60 step is a
+separate, separately authorized Render one-off job created against the verified
+receiver service. It must not be added to `deployReceiver` or to the receiver
+release mode.
+
+Preconditions are: the receiver is the single live deployment at
+`a52af868e11e46e32fda4df5936e9f76682a1625`; its protected readiness reports
+`M57-M60`, assembly
+`9a27b24803ec77894848d9733c113a9882bd4c6328256d4c29e81b57ec19df67`, migration
+count `57`, writable receipt storage and `ReceiptOnly`; the receiver's latest
+successful build is that same source; the exact Render target host and database
+have been independently approved; and the one-database operation, job spend and
+execution are authorized.
+
+The job inherits the receiver service's most recent successful build and all of
+its configured environment variables, including `DATABASE_URL`. Render does not
+accept per-job environment variables. Use the target variables in the command
+prefix and do not write persistent service configuration for this job:
+
+```text
+/bin/sh -c 'AQGREEN_M58_M60_EXPECTED_HOST=<verified-host> AQGREEN_M58_M60_EXPECTED_DATABASE=aqualifestyle exec dotnet migrator/AqualLifeStyle.Migrator.dll --aqgreen-m58-m60-sql'
+```
+
+Do not provide a `planId`; the job inherits the receiver's Starter compute plan
+and is billed per second for its duration. Render retains the job status and
+logs. The job is one attempt only. A rejected or uncertain create, a
+`failed`/`canceled`/unknown terminal status, a readiness response that is not
+`Ready` with count `60`, or any target/schema error is a stop condition. Do not
+retry, restart the receiver, deploy FullV2, run a rollback, or reinterpret a
+partial schema as success without separate recovery authorization.
+
+The command checks the configured PostgreSQL host and database against the
+supplied values, opens the connection, and verifies `current_database()` plus a
+non-null server address and port before applying the ordered M58-M60 migrations.
+Each migration SQL is checked against its pinned digest and explicit transaction
+before execution, and migration history is read back after each commit. The
+command does not enumerate tenants or use the general Migrator path.
+
+The protected readiness endpoint returns `appliedMigrationCount=60` after the
+job. `validateReceiverReadiness` intentionally requires `57` for receiver
+admission and must not be loosened for this readback; a separate post-job
+validator or custodian readback is required before automation. The receiver
+process is not restarted by the one-off job. Final FullV2 deployment and any
+business or payment activation remain separately authorized.
