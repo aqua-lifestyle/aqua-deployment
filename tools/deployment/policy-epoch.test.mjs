@@ -13,9 +13,9 @@ const originalDigest = '717b071718a7032c49055673092c1aa62114055c3d5ab22a8708ef5c
 const originalInventory = '8ae9edb167884e84db0ed9d342eb315bb6d19ee51722eb20f75fb2c4ea99dbd5';
 const historicalPolicy = Buffer.from(readFileSync(new URL('./unattended-policy.json', import.meta.url), 'utf8')
   .replace(inventoryDigest, originalInventory)
-  .replace('149b145cff38e7fb8a78d2a56d4d7b1474ec70dd', '1421ef639849265d1d6e23292417ab8107d5add4'));
+  .replace(standingPolicy.authorization.inventorySourceCommit, '1421ef639849265d1d6e23292417ab8107d5add4'));
 const historicalInventory = Buffer.from(readFileSync(new URL('./approved-security-tests.json', import.meta.url), 'utf8')
-  .replace('ea7a4a9f0f73de5fb8cb1c8c24e762bbc963479c97c5bf9bf0430c492388ef38',
+  .replace('ec2cb9d9a838ceee20c8546f50e05014e92eb0bf617ad27c13f13544b646f12c',
     'e28faa320901a6c9c88072d049e44964f35fad91a932318e43438ee6d1a72b17')
   .replace('e5626ea6cd0efa8f03f1d71ebbb5bf4bbecf1522b74e44e47434396d4e697de0',
     'c8628caff8fce379e0f4919d24d89bfd03643d35a22ec66ba51490eab63ba29e')

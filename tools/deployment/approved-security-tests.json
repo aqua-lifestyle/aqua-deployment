@@ -1205,7 +1205,7 @@
   "sources": [
     {
       "path": ".github/workflows/ci.yml",
-      "sha256": "ea7a4a9f0f73de5fb8cb1c8c24e762bbc963479c97c5bf9bf0430c492388ef38"
+      "sha256": "ec2cb9d9a838ceee20c8546f50e05014e92eb0bf617ad27c13f13544b646f12c"
     },
     {
       "path": ".github/workflows/publish-images.yml",
