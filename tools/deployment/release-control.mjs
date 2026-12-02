@@ -11,6 +11,8 @@ import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protect
 import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, validateReceiverBuild,
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
+import { receiverConfigFailureRunId, reconcileReceiverConfiguration, readReceiverConfigurationBindings,
+  verifyReconciledReceiverState } from './receiver-configuration-reconciliation.mjs';
 import { frontendReleaseMode, frontendReleaseRecordDigest, frontendSuccessorCandidateSha,
   validateFrontendSuccessorIdentity } from './aqgreen-frontend-source-successor.mjs';
 import { FrontendReleaseDenied, deployFrontendRelease, validateFrontendReceipt } from './frontend-release.mjs';
@@ -197,6 +199,7 @@ export async function validateExecutorApproval(api, identity, policy = standingP
   'EXECUTOR_ADMINISTRATOR_APPROVAL_REQUIRED');
   if (identity.exactSchemaQualification !== undefined) requireThat(pr.merged_by.id === releaseCustodian.id &&
     pr.merged_by.login === releaseCustodian.login, 'EXACT_SCHEMA_CUSTODIAN_MERGE_REQUIRED');
+  return pr;
 }
 
 export function validateDispatchInputs(inputs) {
@@ -748,6 +751,19 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       return request('https://api.render.com/v1', env.RENDER_API_KEY, route, body, undefined,
         body === undefined ? undefined : 'PUT', true);
     },
+    receiverConfigurationBindings: () => {
+      requireThat(receiverModeEnabled, 'RENDER_ENV_WRITE_FORBIDDEN');
+      return readReceiverConfigurationBindings(async (route, allowMissing) => {
+        try {
+          const result = await request('https://api.render.com/v1', env.RENDER_API_KEY, route, undefined, undefined, 'GET', true);
+          requireThat(result.httpStatus === 200 && result.body != null, 'RECEIVER_CONFIG_DATABASE_BINDINGS_DRIFT');
+          return result.body;
+        } catch (error) {
+          if (allowMissing && error.providerOutcome?.httpStatus === 404) return null;
+          throw error;
+        }
+      });
+    },
     receiverReadiness: async (sha, assemblySha256) => {
       try { return await protectedReceiverReadiness(env, sha, assemblySha256, fetcher); }
       catch { throw new ReleaseFailure('PROTECTED_RUNTIME_READINESS_FAILED'); }
@@ -1161,6 +1177,11 @@ export async function evidencePlan(api, candidate, policy) {
       // Qualification-only success is already authenticated above. Preserve it
       // as a successful check with no deployment, not as a failed run/predecessor.
       if (past?.conclusion === 'success' && production.conclusion === 'skipped') continue;
+      if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverConfigFailureRunId) {
+        const approvedPr = await validateExecutorApproval(api, candidate, policy);
+        historicalReconciliations.push(await reconcileReceiverConfiguration(api, candidate, run, attempt, production, approvedPr));
+        continue;
+      }
       if (candidate.prospectiveRecovery && String(run.id) === prospectiveRecovery.incompleteReleaseRunId) {
         const incident = candidate.prospectiveRecovery.boundary.historicalIncident;
         validatePinnedHistoricalIncidentEvidence(incident);
@@ -1463,6 +1484,17 @@ export async function deploy(api, qualified, policy, report, options = {}) {
     'RELEASE_EVIDENCE_PLAN_CHANGED');
   const receiverMode = validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
   if (receiverMode) {
+    const reconciledConfig = currentPlan.historicalReconciliations?.find(row => row.runId === receiverConfigFailureRunId);
+    if (reconciledConfig) {
+      // The receiver's second guard is immediately before its first provider
+      // write. Later guards run after staging and must not check old settings.
+      const beforeReceiverWrite = guard;
+      let calls = 0;
+      guard = async () => {
+        await beforeReceiverWrite();
+        if (++calls === 2) await verifyReconciledReceiverState(api, qualified, reconciledConfig, deploymentHistory);
+      };
+    }
     return deployReceiver(api, qualified, options.receiverBuild, report, { ...options, guard, targets,
       deploymentHistory, waitFor, validateHealth });
   }

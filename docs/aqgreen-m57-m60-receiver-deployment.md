@@ -88,6 +88,21 @@ This workflow code does not execute a production deployment, change production
 configuration, apply a database migration, deploy the frontend, activate
 payments or import data. Those actions remain separately authorized.
 
+## Exact reconciliation of receiver configuration attempt 46639602592/1
+
+The original attempt remains failed, with individual write outcomes unknown. The
+receiver history verifier binds the original audit, producing code and the complete
+December 2 readback to one reconciliation. The release custodian must approve the
+exact executor PR head with the canonical approval text from
+`receiver-configuration-reconciliation.mjs`; the protected merge is still required.
+
+Admission remains GitHub-only. Immediately before the first receiver write, the
+protected execution checks the observed setting and deployment digests again.
+The approved credential staging is a separate requirement: the staged URL must
+match the replacement issued by Render for this database, with the original login
+retained, no connection-string override and Blueprint sync paused. Only a boolean
+binding result leaves the connection-string check. Drift stops the run.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

@@ -1,0 +1,131 @@
+import { GitHubEvidenceDenied, objectDigest, readGitHubArtifact, sha256, validateArtifact } from './github-evidence.mjs';
+import { receiverIncumbent, receiverSettings, validateReceiverPurpose } from './receiver-release.mjs';
+import { releaseCustodian } from './exact-schema-qualification.mjs';
+
+export const receiverConfigFailureRunId = '46639602592';
+const producer = 'e229c559cc769df249394d0fd87b94bce503889a';
+const failedSource = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
+const service = 'srv-d9f0k8e1a83c73d8n1b0';
+const database = receiverIncumbent.databaseResourceId;
+const blueprint = 'exs-d9f05m741pts73fom2d0';
+const original = 'aqualifestyle', replacement = 'aqualifestylepostgres_8s7l_user';
+export const receiverConfigurationObservation = Object.freeze({
+  runId: receiverConfigFailureRunId, runAttempt: 1, producer, service, database, blueprint,
+  incumbent: receiverIncumbent.renderDeployId, revision: receiverIncumbent.revision,
+  originalConclusion: 'failure', historicalWriteOutcomes: 'UNKNOWN',
+  affectedKeys: Object.freeze(Object.keys(receiverSettings)),
+  auditId: '15485941516', archiveSha256: '7137ae0a99de75421e856590f81fb639fabf5c5dfea9a227820fe87cde0481d6',
+  auditSha256: 'b234396bc9e2a1221c6083b4ce5e68bda795672c8413ec8c197ced4fd6d1f64d',
+  readbackSha256: '7a81e0ecb439ae753f3f49ab645ccf40b41bce2deeea08c1dee8a428f5fae88b',
+  observedThrough: '2026-12-02T13:00:12.394Z',
+  settingsSha256: 'f47271e6da0ffcb48138647e2a7564cd650552f8aeb098b1911bc7ce693d06fd',
+  historySince: '2026-11-25T00:00:00Z',
+  historySha256: '6e3cc3fae5507009658841da0ef2f77109cd7ec8743b813eb30cd0ec9b4e546b',
+  databaseBindings: Object.freeze({ host: database, database: 'aqualifestyle', original, replacement,
+    observed: 'ORIGINAL_URL_RESTORED', beforeWrite: 'EXACT_RENDER_MANAGED_REPLACEMENT', override: 'ABSENT' })
+});
+const observed = receiverConfigurationObservation;
+const proofDigest = objectDigest(observed);
+export const receiverConfigApprovalText = `Approve AQGreen reconciliation ${receiverConfigFailureRunId}/1 ${proofDigest}`;
+const check = (value, code) => { if (!value) throw new GitHubEvidenceDenied(code); };
+const producerDigests = {
+  '.github/workflows/deploy.yml': 'f370a721e0efac3e09ed91d7a5717c83d11183a260606c5460e19c8552ebc245',
+  'tools/deployment/release-control.mjs': '43d48977fb5c908719ceea48456104eb7953d2377417c3c17cb81e1308292c2f',
+  'tools/deployment/receiver-release.mjs': '016dbb663d72cb8c2a877ff5e930c2af3d90fefc253087a9539f99c43549ca0f'
+};
+
+export async function reconcileReceiverConfiguration(api, candidate, run, attempt, job, approvedPr) {
+  validateReceiverPurpose(candidate);
+  check(candidate.renderServiceId === service && candidate.releaseRunAttempt === 1 && String(run.id) === receiverConfigFailureRunId &&
+    attempt === 1 && run.run_number === 94 && run.run_attempt === 1 && run.head_sha === producer &&
+    run.created_at === '2026-12-01T11:46:03Z' && run.status === 'completed' && run.conclusion === 'failure' &&
+    job.id === 142617078798 && job.run_id === run.id && job.run_attempt === 1 && job.name === 'Unattended recovery release' &&
+    job.status === 'completed' && job.conclusion === 'failure' && job.steps?.filter(s => s.conclusion === 'failure').length === 1 &&
+    job.steps.some(s => s.conclusion === 'failure' && s.name === 'Revalidate policy, provenance, providers and recovery before automatic deployment'),
+  'RECEIVER_CONFIG_HISTORY_SCOPE_MISMATCH');
+  check(approvedPr?.merged === true && approvedPr.merge_commit_sha === candidate.executorSha &&
+    /^[a-f0-9]{40}$/.test(approvedPr.head?.sha) && Number.isSafeInteger(approvedPr.number) && approvedPr.number > 0 &&
+    approvedPr.user?.id !== releaseCustodian.id &&
+    Number.isFinite(Date.parse(approvedPr.merged_at)), 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+  const reviews = await api.executor(`/pulls/${approvedPr.number}/reviews?per_page=100`);
+  check(Array.isArray(reviews) && reviews.length < 100, 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+  const review = reviews.filter(r => r.user?.id === releaseCustodian.id && r.user.login === releaseCustodian.login &&
+    r.state !== 'COMMENTED').at(-1);
+  check(review?.state === 'APPROVED' && review.commit_id === approvedPr.head.sha && typeof review.body === 'string' &&
+    review.body.trim() === receiverConfigApprovalText &&
+    Number.isSafeInteger(review.id) && review.id > 0 &&
+    Date.parse(review.submitted_at) >= Date.parse(observed.observedThrough) &&
+    Date.parse(review.submitted_at) <= Date.parse(approvedPr.merged_at), 'RECEIVER_CONFIG_CUSTODIAN_APPROVAL_REQUIRED');
+
+  const repo = await api.executor('');
+  const desc = validateArtifact(await api.executor(`/actions/artifacts/${observed.auditId}`), receiverConfigFailureRunId, producer,
+    `production-release-audit-${receiverConfigFailureRunId}-1`, repo.id);
+  check(desc.id === observed.auditId && desc.digest === `sha256:${observed.archiveSha256}`, 'RECEIVER_CONFIG_AUDIT_MISMATCH');
+  const bytes = await readGitHubArtifact(api, 'executor', desc, 'release-report.jsonl');
+  check(sha256(bytes) === observed.auditSha256, 'RECEIVER_CONFIG_AUDIT_MISMATCH');
+  const [request, failed, extra] = bytes.toString('utf8').trim().split('\n').map(line => JSON.parse(line));
+  check(!extra && request?.phase === 'receiver-configuration-requesting' && failed?.phase === 'failed' &&
+    failed.code === 'PROVIDER_POST_REJECTED_INSPECT_BEFORE_RETRY' &&
+    [request, failed].every(r => r.releaseRunId === receiverConfigFailureRunId && r.releaseRunAttempt === 1 &&
+      r.executorSha === producer && r.sha === failedSource && r.renderServiceId === service && r.renderDeployId === undefined) &&
+    request.incumbentRenderDeployId === observed.incumbent && request.incumbentRevision === observed.revision &&
+    request.incumbentDatabaseResourceId === database && objectDigest(request.settings) === objectDigest(receiverSettings),
+  'RECEIVER_CONFIG_AUDIT_MISMATCH');
+  for (const [path, expected] of Object.entries(producerDigests)) {
+    const file = await api.executor(`/contents/${path}?ref=${producer}`);
+    check(file?.type === 'file' && file.path === path && file.encoding === 'base64' &&
+      typeof file.content === 'string' && file.content.length < 400_000, 'RECEIVER_CONFIG_PRODUCER_MISMATCH');
+    const bytes = Buffer.from(file.content, 'base64');
+    check(bytes.length === file.size && sha256(bytes) === expected, 'RECEIVER_CONFIG_PRODUCER_MISMATCH');
+  }
+  return Object.freeze({ ...observed, custodianReviewId: review.id, reconciliationSha256: proofDigest });
+}
+
+// Only the receiver-mode client calls this using fixed, read-only paths. The
+// connection strings are compared in memory and never returned to the executor.
+export async function readReceiverConfigurationBindings(read) {
+  const [conn, roles, bp, staged, override] = await Promise.all([
+    read(`/postgres/${database}/connection-info`), read(`/postgres/${database}/credentials`), read(`/blueprints/${blueprint}`),
+    read(`/services/${service}/env-vars/DATABASE_URL`), read(`/services/${service}/env-vars/ConnectionStrings__Default`, true)
+  ]);
+  check(bp?.id === blueprint && bp.status === 'paused' && bp.autoSync === false &&
+    bp.resources?.some(x => x.id === service) && bp.resources?.some(x => x.id === database) &&
+    Array.isArray(roles) && roles.length === 2 && roles.some(x => x.username === original && x.default === false) &&
+    roles.some(x => x.username === replacement && x.default === true) && override === null &&
+    staged?.key === 'DATABASE_URL' && typeof staged.value === 'string' && staged.value === conn?.internalConnectionString,
+  'RECEIVER_CONFIG_DATABASE_BINDINGS_DRIFT');
+  let url;
+  try { url = new URL(staged.value); } catch { /* keep error redacted */ }
+  check(url && ['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname === database &&
+    url.pathname === '/aqualifestyle' && url.username === replacement && !!url.password &&
+    ['', '5432'].includes(url.port) && !url.search && !url.hash, 'RECEIVER_CONFIG_DATABASE_BINDINGS_DRIFT');
+  return true;
+}
+
+export async function verifyReconciledReceiverState(api, candidate, fact, deploymentHistory) {
+  validateReceiverPurpose(candidate);
+  const { custodianReviewId, reconciliationSha256, ...record } = fact ?? {};
+  check(candidate.renderServiceId === service && Number.isSafeInteger(custodianReviewId) && custodianReviewId > 0 &&
+    reconciliationSha256 === proofDigest && objectDigest(record) === proofDigest, 'RECEIVER_CONFIG_RECONCILIATION_REQUIRED');
+  const verifyHistory = async () => {
+    const rows = await deploymentHistory(api, 'render');
+    check(rows.every(row => Number.isFinite(Date.parse(row.createdAt))) &&
+      new Set(rows.map(row => row.id)).size === rows.length && rows.filter(row => row.status === 'live').length === 1 &&
+      !rows.some(row => ['created', 'queued', 'build_in_progress', 'pre_deploy_in_progress', 'update_in_progress'].includes(row.status)),
+    'RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT');
+    const recent = rows.filter(row => Date.parse(row.createdAt) >= Date.parse(observed.historySince)).map(row =>
+      ({ id: row.id, status: row.status, revision: row.commit?.id, createdAt: row.createdAt }));
+    check(objectDigest(recent) === observed.historySha256, 'RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT');
+  };
+  await verifyHistory();
+  const settings = {};
+  for (const key of observed.affectedKeys) {
+    const row = await api.renderReceiverOutcome(`/services/${service}/env-vars/${key}`);
+    check(row?.httpStatus === 200 && row.body?.key === key && typeof row.body.value === 'string',
+      'RECEIVER_CONFIG_SETTING_UNVERIFIED');
+    settings[key] = row.body.value;
+  }
+  check(objectDigest(settings) === observed.settingsSha256, 'RECEIVER_CONFIG_SETTING_DRIFT');
+  check(await api.receiverConfigurationBindings() === true, 'RECEIVER_CONFIG_DATABASE_BINDINGS_DRIFT');
+  await verifyHistory();
+}
