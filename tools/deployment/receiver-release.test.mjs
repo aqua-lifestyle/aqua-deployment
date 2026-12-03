@@ -83,6 +83,7 @@ function fixture({ failHealth = false, failReadiness = false, failConfiguration 
       throw Error('unexpected Render route');
     },
     receiverOperatorFallbackAbsent: async () => fallbackAbsent,
+    receiverRecoverySettingAbsent: async key => !vars.has(key),
     renderReceiverOutcome: async (route, body, operation) => {
       calls.push(['render', route, body, operation]);
       const key = route.slice(route.lastIndexOf('/') + 1);
@@ -512,6 +513,32 @@ test('fallback presence and a DELETE whose key still reads back present both sto
     /RECEIVER_CONFIGURATION_READBACK_FAILED/);
   assert.equal(present.calls.some(row => row[0] === 'deploy'), false);
   assert.equal(present.audit.at(-1).comparison, 'MISMATCH');
+});
+
+test('the reconciled absent operator needs two absent reads and no second DELETE', async () => {
+  const key = 'App__YocoCutover__OperatorUserId';
+  const f = fixture();
+  f.vars.delete(key);
+  const q = freezeCandidate({ repository: targets.repository, sha: receiverSourceSha,
+    ciRunId: '46193211676', ciRunAttempt: 1 }, runnerEnv(), standingPolicy, false, receiverReleaseMode);
+  await deployReceiver(f.api, q, build(), row => f.audit.push(row),
+    { ...f.options, evidencePlan: await planFor(q), operatorAlreadyAbsent: true });
+  assert.ok(!f.calls.some(row => row[3] === 'DELETE'));
+  assert.ok(f.audit.some(row => row.key === key && row.operation === 'VERIFY_ABSENCE'));
+  assert.ok(f.audit.some(row => row.key === key && row.requestOutcome === 'ABSENT_NO_WRITE' && row.requestHttpStatus === 404));
+  assert.ok(f.audit.some(row => row.key === key && row.comparison === 'ABSENT' && row.httpStatus === 404));
+  const descriptor = { runId: q.releaseRunId, runAttempt: q.releaseRunAttempt, sha: q.executorSha };
+  const rows = f.audit.map(row => ({ ...row, ...q }));
+  assert.equal(validateReceiverReceipt(rows, descriptor, ['sha', 'executorSha', 'policySha256']).renderDeployId, 'dep-receiver');
+  const altered = rows.map(row => row.key === key && row.requestOutcome === 'ABSENT_NO_WRITE' ?
+    { ...row, requestHttpStatus: 204 } : row);
+  assert.throws(() => validateReceiverReceipt(altered, descriptor, ['sha', 'executorSha', 'policySha256']),
+    /RECEIVER_AUDIT_UNVERIFIABLE/);
+
+  const drift = fixture();
+  await assert.rejects(deployReceiver(drift.api, identity(), build(), row => drift.audit.push(row),
+    { ...drift.options, operatorAlreadyAbsent: true }), /RECEIVER_OPERATOR_ALREADY_ABSENT_REQUIRED/);
+  assert.ok(!drift.calls.some(row => row[3] === 'DELETE' || row[0] === 'deploy'));
 });
 
 test('receiver health and readiness reject wrong assembly, unsupported migration history and non-ReceiptOnly state', () => {

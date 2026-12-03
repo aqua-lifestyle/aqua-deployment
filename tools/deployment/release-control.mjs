@@ -12,7 +12,8 @@ import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, receiverAbse
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
 import { receiverConfigFailureRunId, reconcileReceiverConfiguration, readReceiverConfigurationBindings,
-  verifyReconciledReceiverState, receiverOperatorFailureRunId, reconcileReceiverOperatorRejection } from './receiver-configuration-reconciliation.mjs';
+  verifyReconciledReceiverState, receiverOperatorFailureRunId, reconcileReceiverOperatorRejection,
+  receiverHealthFailureRunId, reconcileReceiverHealthFailure, receiverRecoveryAbsentKeys } from './receiver-configuration-reconciliation.mjs';
 import { frontendReleaseMode, frontendReleaseRecordDigest, frontendSuccessorCandidateSha,
   validateFrontendSuccessorIdentity } from './aqgreen-frontend-source-successor.mjs';
 import { FrontendReleaseDenied, deployFrontendRelease, validateFrontendReceipt } from './frontend-release.mjs';
@@ -781,6 +782,18 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
         }
       });
     },
+    receiverRecoverySettingAbsent: async key => {
+      requireThat(receiverModeEnabled && (key === receiverAbsentKey || receiverRecoveryAbsentKeys.includes(key)),
+        'RECEIVER_RECOVERY_SETTING_READ_FORBIDDEN');
+      try {
+        await request('https://api.render.com/v1', env.RENDER_API_KEY, `/services/${targets.render.id}/env-vars/${key}`,
+          undefined, undefined, 'GET', true);
+        return false;
+      } catch (error) {
+        if (error.providerOutcome?.outcome === 'REJECTED' && error.providerOutcome.httpStatus === 404) return true;
+        throw error;
+      }
+    },
     receiverReadiness: async (sha, assemblySha256) => {
       try { return await protectedReceiverReadiness(env, sha, assemblySha256, fetcher); }
       catch { throw new ReleaseFailure('PROTECTED_RUNTIME_READINESS_FAILED'); }
@@ -1203,6 +1216,10 @@ export async function evidencePlan(api, candidate, policy) {
         historicalReconciliations.push(await reconcileReceiverOperatorRejection(api, candidate, run, attempt, production));
         continue;
       }
+      if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverHealthFailureRunId) {
+        historicalReconciliations.push(await reconcileReceiverHealthFailure(api, candidate, run, attempt, production));
+        continue;
+      }
       if (candidate.prospectiveRecovery && String(run.id) === prospectiveRecovery.incompleteReleaseRunId) {
         const incident = candidate.prospectiveRecovery.boundary.historicalIncident;
         validatePinnedHistoricalIncidentEvidence(incident);
@@ -1506,6 +1523,8 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   const receiverMode = validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
   if (receiverMode) {
     const reconciledConfig = currentPlan.historicalReconciliations?.find(row => row.runId === receiverConfigFailureRunId);
+    const recoveredHealth = currentPlan.historicalReconciliations?.find(row => row.runId === receiverHealthFailureRunId);
+    requireThat(!recoveredHealth || reconciledConfig, 'RECEIVER_CONFIG_RECONCILIATION_REQUIRED');
     if (reconciledConfig) {
       // The receiver's second guard is immediately before its first provider
       // write. Later guards run after staging and must not check old settings.
@@ -1513,11 +1532,11 @@ export async function deploy(api, qualified, policy, report, options = {}) {
       let calls = 0;
       guard = async () => {
         await beforeReceiverWrite();
-        if (++calls === 2) await verifyReconciledReceiverState(api, qualified, reconciledConfig, deploymentHistory);
+        if (++calls === 2) await verifyReconciledReceiverState(api, qualified, reconciledConfig, deploymentHistory, recoveredHealth);
       };
     }
     return deployReceiver(api, qualified, options.receiverBuild, report, { ...options, guard, targets,
-      deploymentHistory, waitFor, validateHealth });
+      deploymentHistory, waitFor, validateHealth, operatorAlreadyAbsent: recoveredHealth !== undefined });
   }
   if (qualified.memberRelease !== undefined) {
     return deployMemberRelease(api, qualified, report, { ...options, guard, targets,

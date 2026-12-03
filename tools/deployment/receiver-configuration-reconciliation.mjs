@@ -4,6 +4,9 @@ import { releaseCustodian } from './exact-schema-qualification.mjs';
 
 export const receiverConfigFailureRunId = '46639602592';
 export const receiverOperatorFailureRunId = '46921319420';
+export const receiverHealthFailureRunId = '46964921979';
+export const receiverRecoveryAbsentKeys = Object.freeze(['DecisionPath', 'DecisionSha256', 'VerifiedAuthorityPath',
+  'VerifiedAuthoritySha256', 'CleanStartEvidencePath', 'CleanStartEvidenceSha256'].map(key => `App__AQGreenV2__Commissioning__${key}`));
 const producer = 'e229c559cc769df249394d0fd87b94bce503889a';
 const failedSource = '7b1884822d7fbef20f7c958ac06dfab9a149cc29';
 const service = 'srv-d9f0k8e1a83c73d8n1b0';
@@ -160,6 +163,71 @@ export async function reconcileReceiverOperatorRejection(api, candidate, run, at
   return proof;
 }
 
+const healthFailure = Object.freeze({
+  runId: receiverHealthFailureRunId, runAttempt: 1, originalConclusion: 'failure', historicalUnprovenEffects: 'UNKNOWN',
+  executorSha: '4396a5882cad296bf5a40c02b0da9938a1fbf940', service, database,
+  renderDeployId: 'dep-dc8867qjnfac73e4a97g', incumbent: receiverIncumbent.renderDeployId,
+  deploymentStatus: 'update_failed', healthException: 'D10_EVIDENCE_CONFIGURED_WITHOUT_EXPLICIT_SELECTION',
+  replacementLoginVerified: false,
+  auditId: '15654029865', archiveSha256: '2b16ce03de48be83e81f9fcaaecb71d8e445739d05c03b93c57daa42d60a4ae6',
+  auditSha256: '4807041419b7eb52cab291eec29827255243da4132b59d5c0ea76e3b99c0723a',
+  readbackSha256: '91a361b901918f4ec04d81d0f14a5c8997ccd8d732a2652c64dd6be73333c8e6',
+  diagnosisSha256: 'be754812f81509cdb400d46724bb071e67e6a67b2117f90314ba9336a47551c3',
+  saveOnlySha256: 'e7c4ef3607b5851d03c8b704aed1aab6f30a4f4c6699c40052841385b9ccfc40',
+  historySha256: 'a1a841db8ce59802bacf15603a6de0ef6a2b65f81003e7d8975cbf05abbb9706',
+  custodianAttestationId: 7360034117
+});
+
+export async function reconcileReceiverHealthFailure(api, candidate, run, attempt, job) {
+  validateReceiverPurpose(candidate);
+  const proof = healthFailure;
+  check(candidate.renderServiceId === service && candidate.releaseRunAttempt === 1 && String(run.id) === proof.runId &&
+    attempt === 1 && run.run_number === 98 && run.run_attempt === 1 && run.head_sha === proof.executorSha &&
+    run.created_at === '2026-12-02T20:34:58Z' && run.status === 'completed' && run.conclusion === 'failure' &&
+    job.id === 143766247855 && job.run_id === run.id && job.run_attempt === 1 && job.name === 'Unattended recovery release' &&
+    job.status === 'completed' && job.conclusion === 'failure' && job.steps?.filter(s => s.conclusion === 'failure').length === 1 &&
+    job.steps.some(s => s.conclusion === 'failure' && s.name === 'Revalidate policy, provenance, providers and recovery before automatic deployment'),
+  'RECEIVER_HEALTH_HISTORY_SCOPE_MISMATCH');
+  const [pr, comment, repo, metadata] = await Promise.all([
+    api.executor('/pulls/93'), api.executor(`/issues/comments/${proof.custodianAttestationId}`),
+    api.executor(''), api.executor(`/actions/artifacts/${proof.auditId}`)
+  ]);
+  check(pr?.number === 93 && pr.merged === true && pr.merge_commit_sha === proof.executorSha &&
+    pr.base?.ref === 'main' && pr.base.repo?.full_name === candidate.executorRepository &&
+    comment?.id === proof.custodianAttestationId && comment.user?.id === releaseCustodian.id && comment.user.login === releaseCustodian.login &&
+    comment.issue_url === `https://api.github.com/repos/${candidate.executorRepository}/issues/93` &&
+    comment.created_at === '2026-12-02T21:57:56Z' && comment.updated_at === comment.created_at &&
+    typeof comment.body === 'string' && sha256(comment.body) === '406708a7e7902df4e943a30960657247755723ba0c5f817684d9b9b0d713bba7',
+  'RECEIVER_HEALTH_RECOVERY_ATTESTATION_REQUIRED');
+  const desc = validateArtifact(metadata, proof.runId, proof.executorSha, `production-release-audit-${proof.runId}-1`, repo.id);
+  check(desc.id === proof.auditId && desc.digest === `sha256:${proof.archiveSha256}`, 'RECEIVER_HEALTH_RECOVERY_AUDIT_MISMATCH');
+  const bytes = await readGitHubArtifact(api, 'executor', desc, 'release-report.jsonl');
+  check(sha256(bytes) === proof.auditSha256, 'RECEIVER_HEALTH_RECOVERY_AUDIT_MISMATCH');
+  const rows = bytes.toString('utf8').trim().split('\n').map(JSON.parse);
+  const phases = ['receiver-configuration-requesting', ...observed.affectedKeys.flatMap(() => [
+    'receiver-configuration-key-requesting', 'receiver-configuration-key-result',
+    'receiver-configuration-readback-requesting', 'receiver-configuration-readback-result']),
+  'receiver-configuration-staged', 'receiver-render-requesting', 'receiver-render-requested', 'failed'];
+  check(objectDigest(rows.map(x => x.phase)) === objectDigest(phases) &&
+    rows.every(r => r.releaseRunId === proof.runId && r.releaseRunAttempt === 1 && r.executorSha === proof.executorSha &&
+      r.renderServiceId === service && r.sha === candidate.sha) &&
+    rows[0].incumbentRenderDeployId === proof.incumbent && rows[0].incumbentDatabaseResourceId === database &&
+    objectDigest(rows[0].keys) === objectDigest(observed.affectedKeys) &&
+    rows.at(-2).renderDeployId === proof.renderDeployId && rows.at(-2).sourceSha === candidate.sha &&
+    rows.at(-1).renderDeployId === proof.renderDeployId && rows.at(-1).code === 'PROVIDER_DEPLOYMENT_FAILED_INSPECT_RELEASE_REPORT',
+  'RECEIVER_HEALTH_RECOVERY_AUDIT_MISMATCH');
+  observed.affectedKeys.forEach((key, index) => {
+    const [request, result, inspection, readback] = rows.slice(1 + index * 4, 5 + index * 4);
+    const absent = key === receiverAbsentKey;
+    check([request, result, inspection, readback].every(r => r.key === key) &&
+      request.operation === (absent ? 'DELETE' : 'PUT') && result.requestOutcome === 'ACKNOWLEDGED' &&
+      result.requestHttpStatus === (absent ? 204 : 200) && inspection.operation === 'GET' &&
+      readback.httpStatus === (absent ? 404 : 200) && readback.comparison === (absent ? 'ABSENT' : 'MATCH'),
+    'RECEIVER_HEALTH_RECOVERY_AUDIT_MISMATCH');
+  });
+  return proof;
+}
+
 // Only the receiver-mode client calls this using fixed, read-only paths. The
 // connection strings are compared in memory and never returned to the executor.
 export async function readReceiverConfigurationBindings(read) {
@@ -181,11 +249,12 @@ export async function readReceiverConfigurationBindings(read) {
   return true;
 }
 
-export async function verifyReconciledReceiverState(api, candidate, fact, deploymentHistory) {
+export async function verifyReconciledReceiverState(api, candidate, fact, deploymentHistory, recovery) {
   validateReceiverPurpose(candidate);
   const { custodianReviewId, custodianAttestationId, reconciliationSha256, ...record } = fact ?? {};
   check(candidate.renderServiceId === service && custodianReviewId === approvalPr.reviewId && custodianAttestationId === attestation.id &&
     reconciliationSha256 === proofDigest && objectDigest(record) === proofDigest, 'RECEIVER_CONFIG_RECONCILIATION_REQUIRED');
+  check(recovery === undefined || objectDigest(recovery) === objectDigest(healthFailure), 'RECEIVER_HEALTH_RECOVERY_PROOF_REQUIRED');
   const verifyHistory = async () => {
     const rows = await deploymentHistory(api, 'render');
     check(rows.every(row => Number.isFinite(Date.parse(row.createdAt))) &&
@@ -194,17 +263,27 @@ export async function verifyReconciledReceiverState(api, candidate, fact, deploy
     'RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT');
     const recent = rows.filter(row => Date.parse(row.createdAt) >= Date.parse(observed.historySince)).map(row =>
       ({ id: row.id, status: row.status, revision: row.commit?.id, createdAt: row.createdAt }));
-    check(objectDigest(recent) === observed.historySha256, 'RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT');
+    check(objectDigest(recent) === (recovery?.historySha256 ?? observed.historySha256), 'RECEIVER_CONFIG_DEPLOYMENT_HISTORY_DRIFT');
   };
   await verifyHistory();
   const settings = {};
   for (const key of observed.affectedKeys) {
+    if (recovery && key === receiverAbsentKey) {
+      check(await api.receiverRecoverySettingAbsent(key) === true, 'RECEIVER_CONFIG_SETTING_DRIFT');
+      settings[key] = null;
+      continue;
+    }
     const row = await api.renderReceiverOutcome(`/services/${service}/env-vars/${key}`);
     check(row?.httpStatus === 200 && row.body?.key === key && typeof row.body.value === 'string',
       'RECEIVER_CONFIG_SETTING_UNVERIFIED');
     settings[key] = row.body.value;
   }
-  check(objectDigest(settings) === observed.settingsSha256, 'RECEIVER_CONFIG_SETTING_DRIFT');
+  check(objectDigest(settings) === (recovery ? objectDigest(receiverSettings) : observed.settingsSha256), 'RECEIVER_CONFIG_SETTING_DRIFT');
+  if (recovery) {
+    check(await api.receiverOperatorFallbackAbsent() === true, 'RECEIVER_CLEAN_START_FALLBACK_UNVERIFIED');
+    for (const key of receiverRecoveryAbsentKeys)
+      check(await api.receiverRecoverySettingAbsent(key) === true, 'RECEIVER_CLEAN_START_EVIDENCE_PRESENT');
+  }
   check(await api.receiverConfigurationBindings() === true, 'RECEIVER_CONFIG_DATABASE_BINDINGS_DRIFT');
   await verifyHistory();
 }
