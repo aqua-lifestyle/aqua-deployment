@@ -82,7 +82,7 @@ test('production job requires the validated false output, never raw qualificatio
   assert.match(workflow, /qualification_only: \$\{\{ steps\.candidate\.outputs\.qualification_only \}\}/);
   const production = workflow.split('\n  production:\n')[1];
   const condition = production.split('\n').find(line => line.trim().startsWith('if:')).trim();
-  assert.equal(condition, "if: ${{ !cancelled() && needs.candidate.result == 'success' && needs.admission.result == 'success' && needs.candidate.outputs.qualification_only == 'false' && needs.candidate.outputs.prospective_mode != 'capture-baseline' }}");
+  assert.equal(condition, "if: ${{ !cancelled() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && needs.admission.result == 'success' && needs.candidate.outputs.qualification_only == 'false' && needs.candidate.outputs.prospective_mode != 'capture-baseline' }}");
   // The exact workflow expression permits only the controller's literal false.
   for (const output of ['true', '', 'unknown', undefined]) assert.notEqual(output, 'false');
   const beforeBaseline = workflow.split('\n  baseline:\n')[0];
@@ -99,7 +99,7 @@ test('production job requires the validated false output, never raw qualificatio
 // offline condition regression, not an execution of GitHub's job scheduler.
 function productionEligible(options = {}) {
   const { candidate = 'success', admission = 'success', baseline = 'skipped',
-    prospective = 'authorize', cancelled = false } = options;
+    prospective = 'authorize', cancelled = false, releaseMode = 'full' } = options;
   const qualification = Object.hasOwn(options, 'qualification') ? options.qualification : 'false';
   const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
   const production = workflow.split('\n  production:\n')[1];
@@ -108,6 +108,7 @@ function productionEligible(options = {}) {
   assert.ok(expression, 'evaluate the actual production job condition');
   const explicitStatus = /\b(?:always|cancelled|failure|success)\s*\(/.test(expression);
   return runInNewContext(explicitStatus ? expression : `success() && (${expression})`, {
+    inputs: { release_mode: releaseMode },
     needs: { candidate: { result: candidate, outputs: { qualification_only: qualification, prospective_mode: prospective } },
       admission: { result: admission } },
     cancelled: () => cancelled,
@@ -135,6 +136,11 @@ test('production condition rejects qualification-only and absent or unknown qual
 test('production condition rejects baseline capture even if both required jobs appear successful', () => {
   assert.equal(productionEligible({ prospective: 'capture-baseline', baseline: 'success' }), false);
   assert.equal(productionEligible({ prospective: 'capture-baseline' }), false);
+});
+
+test('verification-only mode cannot enter production even with apparently successful release jobs', () => {
+  assert.equal(productionEligible({ releaseMode: 'aqgreen-verify-live-receiver-v1', prospective: 'none' }), false);
+  assert.equal(productionEligible({ releaseMode: 'aqgreen-m57-m60-receiver-v1', prospective: 'none' }), true);
 });
 
 test('production condition rejects cancellation even with successful admission and production purpose', () => {

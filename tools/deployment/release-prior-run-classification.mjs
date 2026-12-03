@@ -45,6 +45,7 @@ const positiveAttempt = value => Number.isSafeInteger(value) && value > 0;
 // producing revision. These are code fingerprints, never run-ID exceptions.
 const workflowDigests = new Set([
   sha256(readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url))),
+  'f370a721e0efac3e09ed91d7a5717c83d11183a260606c5460e19c8552ebc245', // reviewed workflow before live verification
   '0af8aff1b320bec103517226ce906a83b6a085b6c5fdb41b2566df0bf2c2067d', // pre-M58 qualification workflow
   // The previously reviewed production workflow, now superseded only by the
   // reviewed helper build steps; retain its historical producer identity.
