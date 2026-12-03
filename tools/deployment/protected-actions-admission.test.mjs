@@ -103,14 +103,22 @@ test('failed GitHub reads identify only fixed repository/family/status without r
     operation: 'environments', classification: 'TRANSPORT_UNAVAILABLE' }]);
 });
 
-test('native executor credential is wired only to the three existing controller steps, with unchanged provider exclusion', () => {
+test('native executor credential is bound to the existing controller steps and exact GET-only M60 preflight', () => {
   const yaml = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
   const steps = yaml.split(/\n      - /).filter(s => s.includes('GH_TOKEN:'));
-  assert.equal(steps.length, 4);
-  for (const step of steps) {
+  assert.equal(steps.length, 5);
+  const preflight = steps.filter(s => s.includes('node tools/deployment/verify-live-receiver.mjs'));
+  assert.equal(preflight.length, 1);
+  assert.match(preflight[0], /if: inputs\.release_mode == 'aqgreen-verify-live-receiver-v1'/);
+  assert.match(preflight[0], /GH_TOKEN: \$\{\{ inputs\.sha == '103d9602fd92894ce805a879a3b8c4ed8f7be33a' && github\.token \|\| '' \}\}/);
+  assert.doesNotMatch(preflight[0], /secrets\.(RENDER_API_KEY|VERCEL_TOKEN)/);
+  const controllers = steps.filter(s => !preflight.includes(s));
+  for (const step of controllers) {
     assert.match(step, /GH_TOKEN: \$\{\{ github.token \}\}/);
     assert.match(step, /node tools\/deployment\/release-control.mjs (candidate|capture-baseline|admit|deploy)/);
   }
+  assert.deepEqual(controllers.map(s => s.match(/node tools\/deployment\/release-control.mjs (candidate|capture-baseline|admit|deploy)/)[1]),
+    ['candidate', 'capture-baseline', 'admit', 'deploy']);
   const candidate= yaml.split('\n  baseline:\n')[0];
   assert.doesNotMatch(candidate, /secrets\.(RENDER_API_KEY|VERCEL_TOKEN)|environment:/);
   assert.match(yaml, /needs\.candidate\.outputs\.qualification_only == 'false'/);
