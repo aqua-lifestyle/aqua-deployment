@@ -4,6 +4,8 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { receiverSourceSha, receiverAssemblySha256 } from './receiver-release.mjs';
 import { liveReceiverVerificationMode as mode, verifyLiveReceiver } from './verify-live-receiver.mjs';
+import { fullV2Source } from './m60-fullv2-preflight.mjs';
+import { requiredJobs } from './release-control.mjs';
 
 const oidcUrl = 'https://pipelines.actions.githubusercontent.com/issue';
 const readinessUrl = 'https://aqualifestyle-api.onrender.com/api/deployment-readiness';
@@ -73,6 +75,83 @@ function checkRequest(opts) {
   assert.equal(opts.body, undefined);
   assert.equal(opts.redirect, 'error');
 }
+
+const m60Runtime = { ...readiness, appliedMigrationCount: 60 };
+const fullV2Env = { ...env, SOURCE_SHA: fullV2Source, SOURCE_CI_RUN: '47223512921', GH_TOKEN: 'executor-token-canary' };
+const appRepo = { full_name: 'aqua-lifestyle/aqua-lifestyle' };
+const executorRepo = { full_name: executor };
+const approvedHead = '192cfce58ad14dc3bfeb24e66a56f3c14886bae1';
+const m60Report = '{"mode":"after","observedAt":"2026-12-03T12:50:01.691825+00:00","migrationCount":60,"latest":"20261128175927_BindVerifiedAQGreenHistoricalCounts","tailPresent":["20261128123707_AddAQGreenAdministratorAdmission","20261128142657_GuardAQGreenHistoricalReviewCancellation","20261128175927_BindVerifiedAQGreenHistoricalCounts"],"catalogSha256":"ab55e2b96d575ad3b7526f46b25d4d6d3957a053abf2d14a360169e36a28bb68","originalLoginRetained":true,"exactM60History":true,"exactM60Catalog":true,"unchangedReceiptsPaymentsInbox":true,"unchangedCutoverControl":true}\r\n';
+
+function fullV2Fixture({ runtime = m60Runtime, mutate = () => {} } = {}) {
+  const f = fixture({ runtime });
+  const runId = Number(fullV2Env.SOURCE_CI_RUN);
+  const runPath = `/actions/runs/${runId}`;
+  const commit = { sha: fullV2Source, tree: { sha: '5e6acdaa967595d6803e3abc9a2548266ebdd2c9' },
+    parents: [{ sha: receiverSourceSha }, { sha: approvedHead }] };
+  const ciRun = { id: runId, run_attempt: 1, repository: appRepo, head_repository: appRepo, event: 'push', head_branch: 'main',
+    path: '.github/workflows/ci.yml', name: 'Continuous integration', status: 'completed', conclusion: 'success', head_sha: fullV2Source };
+  const app = {
+    [runPath]: ciRun,
+    [`${runPath}/attempts/1/jobs?per_page=100`]: { total_count: requiredJobs.length,
+      jobs: requiredJobs.map((name, i) => ({ id: i + 1, name, run_id: runId, run_attempt: 1,
+        status: 'completed', conclusion: 'success', check_run_url: `${sourceRepo}/check-runs/${i + 1}` })) },
+    '/git/ref/heads/main': { object: { sha: fullV2Source } }, [`/git/commits/${fullV2Source}`]: commit,
+    '/pulls/142': { merged: true, merge_commit_sha: fullV2Source, head: { sha: approvedHead }, base: { ref: 'main', repo: appRepo } },
+    '/pulls/142/reviews?per_page=100': [{ id: 6180154027, state: 'APPROVED', commit_id: approvedHead, user: { ...creator } }]
+  };
+  const execution = {
+    '/issues/comments/7378917417': { id: 7378917417, user: { ...creator }, body: m60Report,
+      created_at: '2026-12-03T12:50:28Z', updated_at: '2026-12-03T12:50:28Z',
+      issue_url: `https://api.github.com/repos/${executor}/issues/95` },
+    '/actions/runs/47027739582': { id: 47027739582, run_attempt: 1, head_sha: '4908733c6aa6249aab9b0eedd5771fcb2255f4d8',
+      repository: executorRepo, head_repository: executorRepo, event: 'workflow_dispatch', head_branch: 'main',
+      path: '.github/workflows/deploy.yml', status: 'completed', conclusion: 'failure' }
+  };
+  mutate(app, execution);
+  const executorApi = `https://api.github.com/repos/${executor}`;
+  return async (url, opts) => {
+    checkRequest(opts);
+    for (const [root, map, token] of [[sourceRepo, app, evidenceToken], [executorApi, execution, fullV2Env.GH_TOKEN]]) {
+      if (url.startsWith(root) && Object.hasOwn(map, url.slice(root.length))) {
+        assert.equal(opts.headers.Authorization, `Bearer ${token}`);
+        return Response.json(map[url.slice(root.length)]);
+      }
+    }
+    assert.ok(!url.startsWith(executorApi), 'No unplanned executor reads');
+    return f.fetcher(url, opts);
+  };
+}
+
+test('exact merged FullV2 preflight checks independent M60 evidence and a fresh live receipt-only observation without any write', async () => {
+  const result = await verifyLiveReceiver(fullV2Env, fullV2Fixture());
+  assert.equal(result.source.sha, fullV2Source);
+  assert.equal(result.receiver.readiness.appliedMigrationCount, 60);
+  assert.equal(result.receiverWorkflow.conclusion, 'failure');
+  assert.equal(result.backend.selector, 'AQUA_API_ARTIFACT');
+  assert.equal(result.backend.value, 'FullV2');
+  assert.equal(result.status, 'BLOCKED');
+  assert.equal(result.deploymentAuthorized, false);
+  assert.equal(result.frontendPromotionAuthorized, false);
+  assert.deepEqual(result.missing, ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION',
+    'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE']);
+  assert.ok(!JSON.stringify(result).includes('token-canary'));
+});
+
+test('FullV2 refuses pre-M60 or unknown schema, edited M60 attestations, revoked approval, and rewritten failed history', async () => {
+  for (const appliedMigrationCount of [57, 59, 61])
+    await assert.rejects(verifyLiveReceiver(fullV2Env, fullV2Fixture({ runtime: { ...m60Runtime, appliedMigrationCount } })),
+      /RECEIVER_READINESS_FAILED/);
+  for (const [mutate, failure] of [
+    [(_, e) => { e['/issues/comments/7378917417'].body += ' '; }, /FULLV2_M60_CUSTODIAN_ATTESTATION_REQUIRED/],
+    [(a) => { a['/pulls/142/reviews?per_page=100'][0].state = 'DISMISSED'; }, /FULLV2_EXACT_SOURCE_APPROVAL_REQUIRED/],
+    [(_, e) => { e['/actions/runs/47027739582'].conclusion = 'success'; }, /FULLV2_RECEIVER_HISTORY_DRIFT/]
+  ])
+    await assert.rejects(verifyLiveReceiver(fullV2Env, fullV2Fixture({ mutate })), failure);
+  await assert.rejects(verifyLiveReceiver({ ...fullV2Env, SOURCE_CI_ATTEMPT: '2' }, fullV2Fixture()), /FULLV2_CI_ATTEMPT_MISMATCH/);
+  await assert.rejects(verifyLiveReceiver({ ...fullV2Env, AQGREEN_QUALIFICATION_ONLY: 'false' }, () => assert.fail('network')),
+    /LIVE_RECEIVER_VERIFICATION_CONTEXT_DENIED/);
+});
 
 test('the protected read-only mode authenticates the Render record twice and retains only readiness evidence', async () => {
   const f = fixture();
