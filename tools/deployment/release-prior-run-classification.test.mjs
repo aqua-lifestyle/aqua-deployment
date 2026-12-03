@@ -406,6 +406,37 @@ test('a later read-only failed admission does not restart the prior-failure reco
   assert.equal(f.posts.length, 0);
 });
 
+test('successful and failed live verification runs cannot act as a release predecessor or require a deployment audit', async () => {
+  for (const conclusion of ['success', 'failure']) {
+    const f = historyFixture();
+    const verification = { ...f.past, id: 41495524552, run_number: 2, conclusion };
+    f.current.run_number = 3;
+    f.historyState.history.push(verification);
+    const read = f.api.executor;
+    f.api.executor = async route => {
+      assert.ok(!route.startsWith(`/actions/runs/${verification.id}/artifacts`), 'a verification run must not need a provider audit');
+      if (route === `/actions/runs/${verification.id}/attempts/1/jobs?per_page=100`) {
+        const jobs = [
+          { name: 'Qualify immutable source candidate', conclusion: 'skipped' },
+          { name: 'Capture prospective provider baseline', conclusion },
+          { name: 'Build pinned M57-M60 receiver assembly', conclusion: 'skipped' },
+          { name: admissionJobName, conclusion: 'skipped' },
+          skipped()
+        ].map(job => ({ ...job, status: 'completed', run_id: verification.id, run_attempt: 1 }));
+        return { total_count: jobs.length, jobs };
+      }
+      return read(route);
+    };
+    const plan = await evidencePlan(f.api, f.state.candidate, f.state.policy);
+    assert.deepEqual(plan.verifiedReleases, []);
+    assert.equal(plan.baseline, null);
+    assert.equal(plan.resume, null);
+    assert.equal(plan.priorFailedRuns.find(row => row.runId === String(verification.id))?.basis,
+      conclusion === 'failure' ? 'production-never-executed' : undefined);
+    assert.equal(f.posts.length, 0);
+  }
+});
+
 test('a successful qualification rerun cannot erase an earlier attempt or turn it into deployment success', async () => {
   const f = historyFixture(); f.past.run_attempt = 2; f.past.conclusion = 'success';
   const read = f.api.executor;

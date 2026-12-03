@@ -135,6 +135,24 @@ absent, commissioning disabled, and the replacement database binding intact. It
 rechecks that the operator key is already absent and records that no write was
 needed. This recognition does not grant production authority.
 
+## Verify the already-live receiver without deploying
+
+`deploy.yml` mode `aqgreen-verify-live-receiver-v1` uses the existing baseline
+job's `production-release` OIDC identity. It skips candidate build, release
+admission and production. A separate approval to dispatch once is required.
+Use protected `main`, attempt 1, `qualification_only=true`, `prospective_mode=none`,
+application source `a52af868e11e46e32fda4df5936e9f76682a1625`, CI run `46833011083`
+and CI attempt `1` to identify the receiver build being verified.
+
+The check pins the latest successful application-repository Render App deployment
+record and its exact link to `dep-dc8e6vk9v7es738tjs4g`, checks authenticated live
+readiness and public payment Held health, then rechecks the Render App record.
+GitHub Actions environment records in the executor repository are not Render
+evidence. The custodian separately checks the sole live deployment in the Render
+control plane before and after the run; the job receives no Render credentials.
+Its `live-receiver-verification` artifact is an observation only and is not a
+deployment receipt. No database-login revocation or migration authority is granted.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       release_mode:
-        description: Full release, receiver-only M57-M60, member/frontend/backend successor, or schema qualification
+        description: Full release, receiver-only M57-M60, live receiver verification, member/frontend/backend successor, or schema qualification
         required: false
         type: choice
         default: full
@@ -30,6 +30,7 @@ on:
           - post-normal-backend-frontend-v1
           - aqgreen-m58-m60-qualification-v1
           - aqgreen-m57-m60-receiver-v1
+          - aqgreen-verify-live-receiver-v1
       prospective_mode:
         description: None, capture a read-only baseline, or authorize the pinned prospective release
         required: false
@@ -63,7 +64,7 @@ concurrency:
 jobs:
   candidate:
     name: Qualify immutable source candidate
-    if: github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'aqua-lifestyle/aqua-deployment'
+    if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'aqua-lifestyle/aqua-deployment'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -111,8 +112,13 @@ jobs:
     name: Capture prospective provider baseline
     needs: candidate
     if: >-
-      needs.candidate.result == 'success' &&
-      needs.candidate.outputs.prospective_mode == 'capture-baseline'
+      !cancelled() &&
+      ((inputs.release_mode == 'aqgreen-verify-live-receiver-v1' &&
+        inputs.qualification_only && inputs.prospective_mode == 'none' &&
+        needs.candidate.result == 'skipped' && github.run_attempt == '1' &&
+        github.ref == 'refs/heads/main' && github.ref_protected && github.repository == 'aqua-lifestyle/aqua-deployment') ||
+       (inputs.release_mode != 'aqgreen-verify-live-receiver-v1' &&
+        needs.candidate.result == 'success' && needs.candidate.outputs.prospective_mode == 'capture-baseline'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production-release
@@ -130,17 +136,40 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: 24
+      - name: Verify the already-live receipt-only receiver
+        if: inputs.release_mode == 'aqgreen-verify-live-receiver-v1'
+        env:
+          AQGREEN_EVIDENCE_READ_TOKEN: ${{ secrets.AQGREEN_EVIDENCE_READ_TOKEN }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          SOURCE_CI_RUN: ${{ inputs.ci_run_id }}
+          SOURCE_CI_ATTEMPT: ${{ inputs.ci_run_attempt }}
+          AQGREEN_QUALIFICATION_ONLY: ${{ inputs.qualification_only }}
+          AQGREEN_PROSPECTIVE_MODE: ${{ inputs.prospective_mode }}
+          AQGREEN_RELEASE_MODE: ${{ inputs.release_mode }}
+          RECEIVER_VERIFICATION_OUTPUT: ${{ runner.temp }}/live-receiver-verification.json
+        run: node tools/deployment/verify-live-receiver.mjs
+      - name: Retain read-only receiver verification
+        if: inputs.release_mode == 'aqgreen-verify-live-receiver-v1'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: live-receiver-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/live-receiver-verification.json
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         with:
           artifact-ids: ${{ needs.candidate.outputs.artifact-id }}
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
       - name: Fetch exact source as inert Git objects
+        if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         env:
           AQGREEN_EVIDENCE_READ_TOKEN: ${{ secrets.AQGREEN_EVIDENCE_READ_TOKEN }}
           SOURCE_DIR: ${{ runner.temp }}/source-git
         run: node tools/deployment/fetch-source.mjs
       - name: Capture authenticated provider baseline without mutation
+        if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         env:
           GH_TOKEN: ${{ github.token }}
           AQGREEN_EVIDENCE_READ_TOKEN: ${{ secrets.AQGREEN_EVIDENCE_READ_TOKEN }}
@@ -152,7 +181,7 @@ jobs:
           PROSPECTIVE_BASELINE_OUTPUT: ${{ runner.temp }}/report.json
         run: node tools/deployment/release-control.mjs capture-baseline
       - name: Retain authenticated D10 runtime evidence independently
-        if: always()
+        if: always() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: d10-runtime-readiness-${{ inputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -161,12 +190,14 @@ jobs:
           retention-days: 90
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         id: upload
+        if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         with:
           name: prospective-recovery-baseline-${{ inputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/report.json
           if-no-files-found: error
           retention-days: 90
       - name: Publish baseline locator
+        if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1'
         env:
           BASELINE_FILE: ${{ runner.temp }}/report.json
         run: |
@@ -176,7 +207,7 @@ jobs:
   receiver-build:
     name: Build pinned M57-M60 receiver assembly
     needs: candidate
-    if: needs.candidate.result == 'success' && needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1'
+    if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1'
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -221,7 +252,7 @@ jobs:
     name: Verify approved GitHub evidence before provider access
     needs: [candidate, baseline, receiver-build]
     if: >-
-      always() && needs.candidate.result == 'success' &&
+      always() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' &&
       needs.baseline.result == 'skipped' &&
       needs.candidate.outputs.prospective_mode != 'capture-baseline' &&
       ((needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1' && needs.receiver-build.result == 'success') ||
@@ -289,7 +320,7 @@ jobs:
       pull-requests: read
       id-token: write
     needs: [candidate, admission]
-    if: ${{ !cancelled() && needs.candidate.result == 'success' && needs.admission.result == 'success' && needs.candidate.outputs.qualification_only == 'false' && needs.candidate.outputs.prospective_mode != 'capture-baseline' }}
+    if: ${{ !cancelled() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && needs.admission.result == 'success' && needs.candidate.outputs.qualification_only == 'false' && needs.candidate.outputs.prospective_mode != 'capture-baseline' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: production-release
