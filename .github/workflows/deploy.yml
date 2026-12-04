@@ -139,6 +139,7 @@ jobs:
       - name: Verify the already-live receipt-only receiver
         if: inputs.release_mode == 'aqgreen-verify-live-receiver-v1'
         env:
+          GH_TOKEN: ${{ inputs.sha == '103d9602fd92894ce805a879a3b8c4ed8f7be33a' && github.token || '' }}
           AQGREEN_EVIDENCE_READ_TOKEN: ${{ secrets.AQGREEN_EVIDENCE_READ_TOKEN }}
           SOURCE_SHA: ${{ inputs.sha }}
           SOURCE_CI_RUN: ${{ inputs.ci_run_id }}

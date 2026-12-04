@@ -153,6 +153,35 @@ control plane before and after the run; the job receives no Render credentials.
 Its `live-receiver-verification` artifact is an observation only and is not a
 deployment receipt. No database-login revocation or migration authority is granted.
 
+## Exact M60-to-FullV2 preflight
+
+For application merge `103d9602fd92894ce805a879a3b8c4ed8f7be33a`, the same
+verification-only mode accepts the exact application `main` push CI run and
+attempt (`47223512921/1` for the recorded merge). It authenticates that merge and
+its exact-head approval, the 60-migration custodian readback, and the prior failed
+receiver workflow as separate facts. The live challenge requires the M57–M60
+receiver's exact assembly, deployment identity, `ReceiptOnly`, a writable receipt
+store, `Held`, and exactly 60 migrations. The older receiver-only source path
+still requires M57.
+
+The `aqua.m60-fullv2-preflight` artifact records the intended `FullV2` selector
+and local Web Host SHA-256. It is explicitly `BLOCKED`, cannot issue an admission
+receipt, and has no provider write credentials. The historical GitHub CI job
+inventory is checked here; fresh CI and mandatory security artifact verification
+remain required by release admission. The failed receiver workflow is not adopted
+as a successful predecessor.
+
+The production handoff needs three further proof inputs: (1) authenticated Render
+retention and rollback configuration for `dep-dc8e6vk9v7es738tjs4g`, including
+the same M60 database, receipt-only holds and artifact selection; (2) an
+authenticated method to bind the running FullV2 Web Host digest to the exact
+Render deployment before touching Vercel; and (3) the READY Vercel candidate
+artifact bound to the exact merged source and approved public build inputs. The
+current FullV2 readiness response does not disclose the Web Host digest. Public
+health, a source SHA, or a local image hash cannot substitute for that binding.
+If a candidate needs building on Vercel, obtain separate authorization for a
+non-production deployment in the existing project, without alias promotion.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

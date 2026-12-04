@@ -195,12 +195,20 @@ export function validateReceiverReceipt(rows, descriptor, identityFields) {
 }
 
 export function validateReceiverReadiness(response, revision, assemblySha256) {
+  return validateReceiptStoreReadiness(response, revision, assemblySha256, 57);
+}
+
+export function validateM60ReceiptStoreReadiness(response) {
+  return validateReceiptStoreReadiness(response, receiverSourceSha, receiverAssemblySha256, 60);
+}
+
+function validateReceiptStoreReadiness(response, revision, assemblySha256, migrationCount) {
   const body = response?.body;
   check(exact(body, ['contract', 'version', 'status', 'buildId', 'mode', 'receiverAssemblySha256',
     'appliedMigrationCount', 'receiptStore', 'restrictedOperations']) && response.status === 200 &&
     body.contract === 'aqua.yoco-receipt-readiness' && body.version === 1 && body.status === 'Ready' &&
     body.buildId === revision && body.mode === 'M57-M60' && body.receiverAssemblySha256 === assemblySha256 &&
-    body.appliedMigrationCount === 57 && body.receiptStore === 'ReadVerifiedAndWritable' &&
+    body.appliedMigrationCount === migrationCount && body.receiptStore === 'ReadVerifiedAndWritable' &&
     body.restrictedOperations === 'ReceiptOnly', 'RECEIVER_READINESS_FAILED');
   return body;
 }
