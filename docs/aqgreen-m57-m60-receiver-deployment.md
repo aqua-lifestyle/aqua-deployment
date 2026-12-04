@@ -182,6 +182,51 @@ health, a source SHA, or a local image hash cannot substitute for that binding.
 If a candidate needs building on Vercel, obtain separate authorization for a
 non-production deployment in the existing project, without alias promotion.
 
+### Write-blocked handoff sequence
+
+`tools/deployment/m60-fullv2-handoff.mjs` checks the exact incumbent and models
+the subsequent writes as audit intents against simulated acknowledgements. It
+has no provider mutation client, deployment entry point, or authority to issue
+an admission receipt. It does not replace the production controller's GitHub
+security, release history or replay gates. The protected preflight reads only
+the exact custodian's unedited, versioned provider readbacks on executor PR #96
+and records missing inputs; the existing M55 and receiver paths are unchanged.
+
+The two readback contracts are `aqua.m60-fullv2-preview-static-capture` and
+`aqua.m60-fullv2-retained-rollback-readback`. Both bind `version: 1`, the exact
+FullV2 `sourceSha`, and UTC `observedAt`. The Preview observation records exact
+`deploymentId`, `origin`, static `path`, `httpStatus: 200`, `assetSha256`,
+`compiledInputsSha256`, and `configurationEvidence` of
+`compiled-literals-from-frozen-public-env-module`. Record hashes only after an
+authenticated capture and literal comparison; do not publish the chunk, a
+cookie, or an access token on GitHub. The rollback observation binds the exact
+provider retention and held configuration readbacks to the receiver deployment,
+its assembly, the M60 database, and the existing Vercel rollback target via
+the `render` and `web` evidence fields. A dashboard link alone is not retention
+evidence. This path does not admit an exact-source rebuild as a substitute.
+
+The rehearsal checks these operations in order:
+
+1. Admit the current `M57-M60` receiver, M60, receipt-only readiness, exact held
+   configuration, existing Vercel production alias, rollback pair, Preview
+   provenance and compiled inputs, and the exact application's fresh CI evidence.
+2. Record selection of the single `AQUA_API_ARTIFACT=FullV2` key. Require the
+   selector readback without configuration drift, before the intent to deploy
+   the exact FullV2 commit to the same Render service. No migration is included.
+3. Bind the acknowledged Render deployment to the unchanged sole instance and
+   matching Web Host digest using authenticated observations before and after a
+   fixed-instance read. Verify `Held`, no commissioning or payment capabilities,
+   M60 receipt continuity, and the unchanged Vercel alias and rollback pair.
+4. [Preview-to-Production promotion rebuilds with production inputs](https://vercel.com/docs/deployments/promoting-a-deployment#promote-a-deployment-from-preview-to-production).
+   Use the provider's [staged production build without domain assignment](https://vercel.com/docs/cli/deploying-from-cli#deploying-a-staged-production-build)
+   once separately authorized. Bind its new deployment ID to the approved
+   file manifest and its own compiled public inputs; never promote the Preview
+   ID. Recheck the Render instance, holds, and rollback pair before the intent
+   to promote the staged ID. Verify the final alias and unchanged backend.
+
+`REHEARSED` attests only to the simulated sequence. Actual release admission
+requires all independent provider evidence and a protected execution binding.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

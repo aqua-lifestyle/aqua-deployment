@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 import { receiverSourceSha, receiverAssemblySha256, validateReceiverHealth, validateM60ReceiptStoreReadiness, validateReceiverReadiness } from './receiver-release.mjs';
 import { protectedReceiverReadiness } from './runtime-readiness.mjs';
 import { fullV2Source, fullV2PreflightRecord, verifyFullV2Inputs, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
+import { readHeldM60ProviderWitnesses } from './m60-fullv2-handoff.mjs';
 
 export const liveReceiverVerificationMode = 'aqgreen-verify-live-receiver-v1';
 const executorRepo = 'aqua-lifestyle/aqua-deployment';
@@ -68,10 +69,11 @@ export async function verifyLiveReceiver(env, fetcher = fetch) {
     const [deployment, statuses] = await Promise.all([readGithub(latestUrl), readGithub(statusesUrl)]);
     validateRenderDeployment(deployment, statuses);
   };
-  const inputs = m60 ? await verifyFullV2Inputs({
+  const github = {
     gh: route => readGithub(sourceApi + route),
     executor: route => readGithub(`https://api.github.com/repos/${executorRepo}${route}`, env.GH_TOKEN)
-  }, env.SOURCE_CI_RUN) : undefined;
+  };
+  const inputs = m60 ? await verifyFullV2Inputs(github, env.SOURCE_CI_RUN) : undefined;
   check(!m60 || String(inputs.source.ciRunAttempt) === env.SOURCE_CI_ATTEMPT, 'FULLV2_CI_ATTEMPT_MISMATCH');
   await verifyRender();
   const response = await protectedReceiverReadiness(env, receiverSourceSha, receiverAssemblySha256, readOnly);
@@ -91,7 +93,8 @@ export async function verifyLiveReceiver(env, fetcher = fetch) {
     deploymentEvidence: 'MATCHED_RENDER_GITHUB_APP_RECORD',
     readiness: response.body, health: { status: health.status, buildId: health.buildId, paymentAvailability: health.paymentAvailability }
   };
-  return m60 ? fullV2PreflightRecord(inputs, observation) : observation;
+  if (!m60) return observation;
+  return { ...fullV2PreflightRecord(inputs, observation), providerWitnesses: await readHeldM60ProviderWitnesses(github.executor) };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {

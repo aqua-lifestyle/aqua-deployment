@@ -101,6 +101,7 @@ function fullV2Fixture({ runtime = m60Runtime, mutate = () => {} } = {}) {
     '/pulls/142/reviews?per_page=100': [{ id: 6180154027, state: 'APPROVED', commit_id: approvedHead, user: { ...creator } }]
   };
   const execution = {
+    '/issues/96/comments?per_page=100': [],
     '/issues/comments/7378917417': { id: 7378917417, user: { ...creator }, body: m60Report,
       created_at: '2026-12-03T12:50:28Z', updated_at: '2026-12-03T12:50:28Z',
       issue_url: `https://api.github.com/repos/${executor}/issues/95` },
@@ -133,6 +134,7 @@ test('exact merged FullV2 preflight checks independent M60 evidence and a fresh 
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.deploymentAuthorized, false);
   assert.equal(result.frontendPromotionAuthorized, false);
+  assert.deepEqual(result.providerWitnesses.missing, ['FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED', 'FULLV2_M60_ROLLBACK_UNVERIFIED']);
   assert.deepEqual(result.missing, ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION',
     'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE']);
   assert.ok(!JSON.stringify(result).includes('token-canary'));
