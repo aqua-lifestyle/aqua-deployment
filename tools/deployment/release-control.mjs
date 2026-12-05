@@ -8,6 +8,10 @@ import { AttestationDenied, verifyPrototypeAttestation } from './authorization-a
 import { VercelSourceDenied, approvedPublicInputs, prepareFrontend, validateFrontendProof, fileDeploymentBody,
   validateFileDeployment, validateFileDeploymentSource, verifyObservedFileDeployment } from './vercel-source.mjs';
 import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protectedReceiverReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
+import { fullV2BuildJob, fullV2Mode, FullV2Denied, deployFullV2, fullV2RuntimeAudit, validateFullV2Purpose, verifyFullV2Admission, verifyFullV2RunAuthority } from './fullv2-release.mjs';
+import { fullV2Backend, fullV2Source } from './m60-fullv2-preflight.mjs';
+import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
+import { readFullV2HistoryCheckpoint } from './fullv2-execution-evidence.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, receiverAbsentKey, validateReceiverBuild,
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
@@ -200,6 +204,14 @@ export async function validateExecutorApproval(api, identity, policy = standingP
   'EXECUTOR_ADMINISTRATOR_APPROVAL_REQUIRED');
   if (identity.exactSchemaQualification !== undefined) requireThat(pr.merged_by.id === releaseCustodian.id &&
     pr.merged_by.login === releaseCustodian.login, 'EXACT_SCHEMA_CUSTODIAN_MERGE_REQUIRED');
+  if (identity.fullV2Deployment !== undefined) {
+    const reviews = await api.executor(`/pulls/${pr.number}/reviews?per_page=100`);
+    requireThat(Array.isArray(reviews) && reviews.length < 100 && shaPattern.test(pr.head?.sha ?? '') &&
+      positiveAttempt(pr.user?.id) && policy.authorization.administrators.some(admin => admin.id !== pr.user.id &&
+        reviews.filter(row => row.user?.id === admin.id && row.user.login === admin.login && row.state !== 'COMMENTED').at(-1)?.state === 'APPROVED' &&
+        reviews.filter(row => row.user?.id === admin.id && row.user.login === admin.login && row.state !== 'COMMENTED').at(-1)?.commit_id === pr.head.sha),
+    'FULLV2_INDEPENDENT_EXACT_HEAD_APPROVAL_REQUIRED');
+  }
   return pr;
 }
 
@@ -214,7 +226,7 @@ export function validateDispatchInputs(inputs) {
   const mode = Object.hasOwn(inputs, 'qualification_only') ? inputs.qualification_only : false;
   requireThat([true, false, 'true', 'false'].includes(mode), 'EXECUTOR_INPUT_INVALID');
   const releaseMode = Object.hasOwn(inputs, 'release_mode') ? inputs.release_mode : 'full';
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode, fullV2Mode]
       .includes(releaseMode) &&
     (releaseMode !== memberPolicy.mode || inputs.sha === memberPolicy.frontendSha),
   'EXECUTOR_INPUT_INVALID');
@@ -224,6 +236,8 @@ export function validateDispatchInputs(inputs) {
     inputs.sha === exactSchemaSha && inputs.ci_run_id === exactSchemaCiRun, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   if (releaseMode === receiverReleaseMode) requireThat((mode === false || mode === 'false') &&
     prospectiveMode === 'none' && inputs.sha === receiverSourceSha, 'RECEIVER_RELEASE_SCOPE_REQUIRED');
+  if (releaseMode === fullV2Mode) requireThat((mode === false || mode === 'false') &&
+    prospectiveMode === 'none' && inputs.sha === fullV2Source, 'FULLV2_RELEASE_SCOPE_REQUIRED');
   if (prospectiveMode === 'capture-baseline') requireThat((mode === true || mode === 'true') &&
     !inputs.recovery_baseline_run_id && !inputs.recovery_baseline_sha256, 'EXECUTOR_INPUT_INVALID');
   else if (prospectiveMode === 'authorize') requireThat((mode === false || mode === 'false') &&
@@ -300,7 +314,7 @@ export async function loadProspectiveRecovery(api, inputs, qualified, releaseRun
 export function freezeCandidate(qualified, env, policy = standingPolicy, qualificationOnly = false,
   releaseMode = 'full', prospectiveMode = 'none') {
   requireThat(typeof qualificationOnly === 'boolean', 'EXECUTOR_INPUT_INVALID');
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode, fullV2Mode]
     .includes(releaseMode), 'EXECUTOR_INPUT_INVALID');
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode) &&
     (prospectiveMode === 'none' || qualified.sha === prospectiveRecovery.targetSha && releaseMode === 'full'),
@@ -316,6 +330,7 @@ export function freezeCandidate(qualified, env, policy = standingPolicy, qualifi
   const candidate = { ...qualified, version: external ? 4 : 3, qualificationOnly,
     ...(releaseMode === exactSchemaMode ? { exactSchemaQualification: exactSchemaMode } : {}),
     ...(releaseMode === receiverReleaseMode ? { receiverDeployment: receiverReleaseMode } : {}),
+    ...(releaseMode === fullV2Mode ? { fullV2Deployment: fullV2Mode } : {}),
     ...(prospectiveMode !== 'none' ? { prospectiveMode } : {}),
     ...(releaseMode === memberPolicy.mode ? { memberRelease: memberPolicyDigest } : {}),
     ...(releaseMode === frontendReleaseMode ?
@@ -340,6 +355,7 @@ function validateReleaseIdentity(identity) {
   'RELEASE_IDENTITY_UNVERIFIABLE');
   if (identity.exactSchemaQualification !== undefined) validateExactSchemaPurpose(identity);
   if (identity.receiverDeployment !== undefined) validateReceiverPurpose(identity);
+  if (identity.fullV2Deployment !== undefined) validateFullV2Purpose(identity);
   if (identity.memberRelease !== undefined) validateMemberIdentity(identity);
   if (identity.frontendRelease !== undefined) validateFrontendSuccessorIdentity(identity);
   if (identity.backendSuccessor !== undefined) validateBackendSuccessorIdentity(identity);
@@ -358,7 +374,8 @@ export function releaseKey(identity) {
       ...(identity.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
       ...(identity.combinedRelease !== undefined ? ['combinedRelease'] : []),
       ...(identity.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : []),
-      ...(identity.receiverDeployment !== undefined ? ['receiverDeployment'] : [])]
+      ...(identity.receiverDeployment !== undefined ? ['receiverDeployment'] : []),
+      ...(identity.fullV2Deployment !== undefined ? ['fullV2Deployment'] : [])]
       .map(key => [key, identity[key]]))).digest('hex');
 }
 
@@ -371,7 +388,8 @@ export function verifyCandidate(candidate, qualified, archive, trustedArchive) {
     candidate.backendSuccessor === qualified.backendSuccessor &&
     candidate.combinedRelease === qualified.combinedRelease &&
     candidate.exactSchemaQualification === qualified.exactSchemaQualification &&
-    candidate.receiverDeployment === qualified.receiverDeployment, 'CANDIDATE_PURPOSE_MISMATCH');
+    candidate.receiverDeployment === qualified.receiverDeployment &&
+    candidate.fullV2Deployment === qualified.fullV2Deployment, 'CANDIDATE_PURPOSE_MISMATCH');
   for (const key of releaseIdentityFields)
     requireThat(candidate[key] === qualified[key], 'CANDIDATE_PROVENANCE_MISMATCH');
   requireThat(candidate.sourceSha256 === createHash('sha256').update(archive).digest('hex'),
@@ -389,6 +407,7 @@ export function verifyCandidate(candidate, qualified, archive, trustedArchive) {
 export function validatePolicy(qualified, env, policy = standingPolicy) {
   validateReleaseIdentity(qualified);
   requireThat(qualified.qualificationOnly === false, 'QUALIFICATION_ONLY_CANNOT_DEPLOY');
+  requireThat(qualified.sha !== fullV2Source || qualified.fullV2Deployment === fullV2Mode, 'FULLV2_RELEASE_SCOPE_REQUIRED');
   requireThat(env.GITHUB_REPOSITORY === execution.repository && env.GITHUB_RUN_ID === qualified.releaseRunId &&
     env.GITHUB_RUN_ATTEMPT === String(qualified.releaseRunAttempt) &&
     env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_REF_PROTECTED === 'true' &&
@@ -398,6 +417,7 @@ export function validatePolicy(qualified, env, policy = standingPolicy) {
   requireThat(qualified.policySha256 === policyDigest(policy), 'STANDING_POLICY_CHANGED');
   requireThat(env.RENDER_API_KEY?.trim() &&
     (qualified.receiverDeployment !== undefined || env.VERCEL_TOKEN?.trim()), 'DEPLOYMENT_CREDENTIALS_REQUIRED');
+  requireThat((qualified.fullV2Deployment === fullV2Mode) === (env.AQGREEN_FULLV2_MODE === fullV2Mode), 'FULLV2_CLIENT_MODE_MISMATCH');
 }
 
 export function validateReceiverAdmissionPlan(qualified, plan, receiverBuild) {
@@ -579,6 +599,8 @@ export function validateHealth(response, sha) {
 // POSTs are never automatically retried: a lost response requires provider reconciliation.
 export function clients(env, fetcher = fetch, reportGitHubRead = row => console.error(JSON.stringify(row))) {
   const receiverModeEnabled = env.AQGREEN_RECEIVER_MODE === receiverReleaseMode;
+  const fullV2Enabled = env.AQGREEN_FULLV2_MODE === fullV2Mode;
+  requireThat(!fullV2Enabled || !receiverModeEnabled, 'FULLV2_CLIENT_MODE_MISMATCH');
   const evidenceToken = () => {
     requireThat(typeof env.AQGREEN_EVIDENCE_READ_TOKEN === 'string' &&
       env.AQGREEN_EVIDENCE_READ_TOKEN.trim().length > 0, 'GITHUB_EVIDENCE_READ_CREDENTIAL_REQUIRED');
@@ -638,6 +660,21 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
     requireThat(body === undefined, 'GITHUB_EVIDENCE_WRITE_FORBIDDEN');
     const repository = owner === 'source' ? targets.repository : execution.repository;
     return request(`https://api.github.com/repos/${repository}`, tokenFor(owner), route, undefined, readContext(repository, route));
+  };
+  const fullV2Service = `/services/${m60Handoff.serviceId}`;
+  const fullV2Read = (path, body, method, outcome) => {
+    requireThat(fullV2Enabled, 'FULLV2_CLIENT_MODE_MISMATCH');
+    return request('https://api.render.com/v1', env.RENDER_API_KEY, path, body, undefined, method, outcome);
+  };
+  const fullV2Env = async (key, expectAbsent = false) => {
+    try {
+      const reply = await fullV2Read(`${fullV2Service}/env-vars/${key}`, undefined, undefined, true);
+      requireThat(!expectAbsent && reply.body?.key === key && typeof reply.body.value === 'string', 'FULLV2_RENDER_ENV_DRIFT');
+      return reply.body.value;
+    } catch (error) {
+      if (expectAbsent && error.providerOutcome?.httpStatus === 404) return null;
+      throw error;
+    }
   };
   return {
     gh: (route, body) => githubRead('source', route, body),
@@ -723,6 +760,9 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       }
     },
     render: (route, body) => {
+      requireThat(!fullV2Enabled || (body === undefined &&
+        (route.startsWith(`${fullV2Service}/deploys?limit=100`) ||
+          /^\/services\/srv-d9f0k8e1a83c73d8n1b0\/deploys\/dep-[a-z0-9]+$/.test(route))), 'FULLV2_RENDER_CALL_FORBIDDEN');
       const prefix = `/services/${targets.render.id}/env-vars/`;
       const key = route.startsWith(prefix) ? route.slice(prefix.length) : undefined;
       if (route.includes('/secret-files'))
@@ -742,6 +782,49 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
         body !== undefined && key !== undefined && (backendSuccessorWriteKeys.includes(key) ||
           receiverModeEnabled && receiverWriteKeys.includes(key)) ? 'PUT' : undefined);
     },
+    fullV2: Object.freeze({
+      instances: () => fullV2Read(`${fullV2Service}/instances`),
+      configuration: async () => {
+        const owner = 'tea-d9f04nrtqb8s73bbhj90';
+        const [service, blueprint, groups, settings] = await Promise.all([fullV2Read(fullV2Service),
+          fullV2Read('/blueprints/exs-d9f05m741pts73fom2d0'), fullV2Read(`/env-groups?ownerId=${owner}&limit=1`),
+          Promise.all(Object.entries(heldSettings).map(async ([key, value]) => [key, await fullV2Env(key, value === null)]))
+            .then(Object.fromEntries),
+          Promise.all([...receiverRecoveryAbsentKeys, 'ConnectionStrings__Default'].map(key => fullV2Env(key, true)))]);
+        let databaseVerified = false;
+        try {
+          const url = new URL(await fullV2Env('DATABASE_URL'));
+          databaseVerified = ['postgres:', 'postgresql:'].includes(url.protocol) && url.hostname === m60Handoff.databaseId &&
+            ['', '5432'].includes(url.port) && url.pathname === '/aqualifestyle' && !url.search && !url.hash;
+        } catch { throw new ReleaseFailure('FULLV2_DATABASE_BINDING_UNVERIFIED'); }
+        return { service, settings, databaseVerified, commissioningEvidenceAbsent: true,
+          blueprintPaused: blueprint?.id === 'exs-d9f05m741pts73fom2d0' && blueprint.status === 'paused' && blueprint.autoSync === false &&
+            [service?.id, m60Handoff.databaseId].every(id => blueprint.resources?.some(row => row.id === id)),
+          envGroupFallbackAbsent: service?.ownerId === owner && Array.isArray(groups) && groups.length === 0 };
+      },
+      setSelector: async () => {
+        const reply = await fullV2Read(`${fullV2Service}/env-vars/${fullV2Backend.selector}`, { value: 'FullV2' }, 'PUT', true);
+        requireThat(reply.httpStatus === 200 && reply.body?.key === fullV2Backend.selector && reply.body.value === 'FullV2',
+          'FULLV2_SELECTOR_ACKNOWLEDGEMENT_UNVERIFIED');
+      },
+      deploy: () => fullV2Read(`${fullV2Service}/deploys`, { commitId: fullV2Source, clearCache: 'do_not_clear' }),
+      alias: async () => {
+        requireThat(fullV2Enabled, 'FULLV2_CLIENT_MODE_MISMATCH');
+        const path = `/v9/projects/${m60Handoff.projectId}`;
+        const get = route => request('https://api.vercel.com', env.VERCEL_TOKEN, `${route}?teamId=${m60Handoff.teamId}`);
+        const [project, deployed, mapping, domain] = await Promise.all([get(path),
+          get(`/v13/deployments/${m60Handoff.productionId}`), get(`/v2/deployments/${m60Handoff.productionId}/aliases`),
+          get(`${path}/domains/${m60Handoff.productionHost}`)]);
+        const rows = mapping?.aliases?.filter(row => row.alias === m60Handoff.productionHost && !row.redirect);
+        requireThat(deployed?.id === m60Handoff.productionId && deployed.projectId === m60Handoff.projectId &&
+          deployed.readyState === 'READY' && deployed.target === 'production' && !deployed.aliasError &&
+          domain?.name === m60Handoff.productionHost && domain.projectId === m60Handoff.projectId && domain.verified === true &&
+          rows?.length === 1 && (rows[0].deploymentId === undefined || rows[0].deploymentId === deployed.id), 'FULLV2_VERCEL_ALIAS_DRIFT');
+        return { projectId: project?.id, teamId: project?.accountId, productionId: project?.targets?.production?.id,
+          canonicalAlias: { alias: rows[0].alias, deploymentId: deployed.id },
+          aliasJobInProgress: deployed.lastAliasRequest?.jobStatus !== 'succeeded' };
+      }
+    }),
     // Receiver controller uses these status-preserving methods to write and
     // read back one allowlisted key at a time. Outcomes contain provider status
     // and parsed data only in memory; audit callers must redact values.
@@ -799,12 +882,14 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       catch { throw new ReleaseFailure('PROTECTED_RUNTIME_READINESS_FAILED'); }
     },
     vercel: (route, body) => {
+      requireThat(!fullV2Enabled, 'FULLV2_VERCEL_CALL_FORBIDDEN');
       if (route.includes('/env?')) requireThat(body === undefined &&
         route === `/v10/projects/${targets.vercel.id}/env?decrypt=false`, 'FRONTEND_SECRET_ENUMERATION_FORBIDDEN');
       return request('https://api.vercel.com', env.VERCEL_TOKEN,
         route + (route.includes('?') ? '&' : '?') + `teamId=${targets.vercel.teamId}`, body);
     },
     uploadVercel: async (data, digest) => {
+      requireThat(!fullV2Enabled, 'FULLV2_VERCEL_CALL_FORBIDDEN');
       requireThat(Buffer.isBuffer(data) && /^[a-f0-9]{40}$/.test(digest) &&
         createHash('sha1').update(data).digest('hex') === digest, 'VERCEL_UPLOAD_HASH_MISMATCH');
       requireThat(env.VERCEL_TOKEN, 'PROVIDER_CREDENTIAL_UNAVAILABLE');
@@ -932,7 +1017,9 @@ export function createAuditWriter(identity, emit) {
       ...(identity.backendSuccessor !== undefined ? { backendSuccessor: identity.backendSuccessor } : {}),
       ...(identity.combinedRelease !== undefined ? { combinedRelease: identity.combinedRelease } : {}),
       ...(identity.exactSchemaQualification !== undefined ? { exactSchemaQualification: identity.exactSchemaQualification } : {}),
-      ...(identity.receiverDeployment !== undefined ? { receiverDeployment: identity.receiverDeployment } : {}), ...known });
+       ...(identity.receiverDeployment !== undefined ? { receiverDeployment: identity.receiverDeployment } : {}),
+       ...(identity.fullV2Deployment !== undefined ? { fullV2Deployment: identity.fullV2Deployment,
+         qualificationOnly: identity.qualificationOnly } : {}), ...known });
   };
 }
 
@@ -944,7 +1031,8 @@ export function validateResumeReceipt(rows, frozen) {
   const pending = new Set();
   for (const row of rows) {
     validateReleaseIdentity(row);
-    requireThat(row.memberRelease === undefined && frozen.memberRelease === undefined, 'FULL_RELEASE_PURPOSE_REQUIRED');
+    requireThat(row.memberRelease === undefined && frozen.memberRelease === undefined &&
+      row.fullV2Deployment === undefined && frozen.fullV2Deployment === undefined, 'FULL_RELEASE_PURPOSE_REQUIRED');
     requireThat(releaseIdentityFields.filter(key => key !== 'releaseRunAttempt')
       .every(key => row[key] === frozen[key]) && row.releaseRunAttempt >= attempt &&
       row.releaseRunAttempt <= attempt + 1 && row.releaseRunAttempt < frozen.releaseRunAttempt,
@@ -1057,13 +1145,15 @@ async function releaseProductionJob(api, run, attempt) {
   const admission = jobs.find(j => [admissionJobName, 'Verify independent authorization before provider access'].includes(j.name));
   const baseline = jobs.find(j => j.name === 'Capture prospective provider baseline');
   const receiverBuild = jobs.find(j => j.name === 'Build pinned M57-M60 receiver assembly');
+  const fullV2Build = jobs.find(j => j.name === fullV2BuildJob);
   const production = jobs.find(j => ['Unattended recovery release', 'Authorized recovery release'].includes(j.name));
   requireThat(candidate && admission && production && (jobs.length === 3 || baseline) &&
     (receiverBuild === undefined || receiverBuild.status === 'completed' &&
       ['success', 'skipped'].includes(receiverBuild.conclusion)) &&
+    (!fullV2Build || !receiverBuild && ['success', 'skipped'].includes(fullV2Build.conclusion)) &&
     (production.conclusion !== 'success' || (candidate.conclusion === 'success' && admission.conclusion === 'success')),
     'PRIOR_RELEASE_EXECUTION_UNVERIFIABLE');
-  return { ...production, receiverBuildConclusion: receiverBuild?.conclusion };
+  return { ...production, receiverBuildConclusion: receiverBuild?.conclusion, fullV2BuildConclusion: fullV2Build?.conclusion };
 }
 
 export async function evidencePlan(api, candidate, policy) {
@@ -1090,6 +1180,7 @@ export async function evidencePlan(api, candidate, policy) {
   requireThat(era.length === current.run_number &&
     new Set(era.map(r => r.run_number)).size === era.length &&
     era.some(r => r.id === current.id && r.run_attempt === current.run_attempt), 'RELEASE_HISTORY_GAP_RECONCILE');
+  const fullV2History = candidate.fullV2Deployment !== undefined ? await readFullV2HistoryCheckpoint(api, era) : null;
   const successful = [];
   const attemptsByRun = new Map();
   for (const run of runs.filter(r => r.id !== current.id)) {
@@ -1107,7 +1198,8 @@ export async function evidencePlan(api, candidate, policy) {
         // positive evidence of no deployment, never a VERIFIED predecessor.
         if (production.conclusion === 'skipped') continue;
         requireThat(production.conclusion === 'success', 'RELEASE_SUCCESS_WITHOUT_VERIFICATION');
-        successful.push({ ...past, receiverBuildConclusion: production.receiverBuildConclusion }); break;
+        successful.push({ ...past, receiverBuildConclusion: production.receiverBuildConclusion,
+          fullV2BuildConclusion: production.fullV2BuildConclusion }); break;
       }
     }
   }
@@ -1120,10 +1212,28 @@ export async function evidencePlan(api, candidate, policy) {
   // Deleted history, expired evidence or a previously deployed SHA denies even
   // when the caller supplies another CI run/attempt or dispatches a fresh run.
   const verifiedReleases = [], receiverReleases = [], memberReleases = [], frontendReleases = [], frontendReconciliations = [],
-    backendReleases = [], combinedReleases = [];
+    backendReleases = [], combinedReleases = [], fullV2Releases = [];
   for (const past of successful) {
     const descriptor = await auditArtifact(api, past, past.run_attempt);
     const rows = await readReleaseAudit(api, descriptor);
+    if (rows[0]?.fullV2Deployment !== undefined) {
+      const last = rows.at(-1), request = rows.find(row => row.phase === 'fullv2-render-requested');
+      requireThat(past.fullV2BuildConclusion === 'success' && rows.every(row => {
+        validateReleaseIdentity(row);
+        return row.executorSha === descriptor.sha && row.releaseRunId === descriptor.runId &&
+          row.releaseRunAttempt === descriptor.runAttempt && row.fullV2Deployment === fullV2Mode;
+      }) && last.phase === 'fullv2-backend-verified' && last.frontendPromotionAuthorized === false &&
+        Object.entries(fullV2RuntimeAudit()).every(([key, value]) => last[key] === value) &&
+        last.renderTrigger === 'api' && Number.isFinite(Date.parse(last.renderCreatedAt)) && request?.renderDeployId === last.renderDeployId &&
+        !Object.hasOwn(last, 'webHostAssemblySha256') && positiveAttempt(last.sqlEvidenceId) && /^[a-f0-9]{64}$/.test(last.sqlEvidenceSha256 ?? '') &&
+        rows.some(row => row.phase === 'fullv2-observed-after' && row.deployId === last.renderDeployId &&
+          row.sourceSha === fullV2Source && row.instanceId === last.instanceId && row.sqlEvidenceId === last.sqlEvidenceId &&
+          row.sqlEvidenceSha256 === last.sqlEvidenceSha256), 'FULLV2_AUDIT_UNVERIFIABLE');
+      requireThat(candidate.sha !== fullV2Source, 'SOURCE_ALREADY_VERIFIED');
+      fullV2Releases.push({ ...descriptor, renderDeployId: last.renderDeployId, sourceSha: last.sha });
+      continue;
+    }
+    requireThat(past.fullV2BuildConclusion !== 'success', 'FULLV2_AUDIT_UNVERIFIABLE');
     if (rows[0]?.memberRelease !== undefined) {
       memberReleases.push(validateMemberReceipt(rows, descriptor, targets));
       continue;
@@ -1195,6 +1305,7 @@ export async function evidencePlan(api, candidate, policy) {
     }, (run, attempt) => auditArtifact(api, run, attempt)) : null;
   for (const run of runs.filter(r => r.id !== current.id &&
     r.run_number > (latestObserved?.run_number ?? 0))) {
+    if (fullV2History && run.run_number <= fullV2History.runNumber) continue;
     if ((exactHistoricalReconciliation || receiverHistoricalReconciliation) &&
       exactSchemaHistoryRunIds.includes(String(run.id))) continue;
     // A failed prior run may have submitted a request whose history is not visible
@@ -1347,6 +1458,7 @@ export async function evidencePlan(api, candidate, policy) {
   requireThat(candidate.memberRelease === undefined || continuation, 'MEMBER_CONTINUATION_EVIDENCE_REQUIRED');
   requireThat(receiverReleases.every(receipt => receipt.sourceSha !== candidate.sha), 'SOURCE_ALREADY_VERIFIED');
   return { policySha256: candidate.policySha256, verifiedReleases, priorFailedRuns,
+    ...(fullV2History ? { fullV2History } : {}), ...(fullV2Releases.length ? { fullV2Releases } : {}),
     ...(receiverReleases.length ? { receiverReleases } : {}),
     ...(exactHistoricalReconciliation ? { exactHistoricalReconciliation } : {}),
     ...(receiverHistoricalReconciliation ? { receiverHistoricalReconciliation } : {}),
@@ -1361,10 +1473,10 @@ export async function evidencePlan(api, candidate, policy) {
     ...(frontendReconciliations.length ? { frontendReconciliations } : {}),
     ...(backendReleases.length ? { backendReleases } : {}),
     ...(combinedReleases.length ? { combinedReleases } : {}),
-    firstReleaseRecoveryEvidenceSha256: candidate.receiverDeployment !== undefined ||
+    firstReleaseRecoveryEvidenceSha256: candidate.receiverDeployment !== undefined || fullV2History ||
       candidate.prospectiveRecovery || latest ? null : policy.firstReleaseRecovery.evidenceSha256,
-    baseline: latest && !candidate.prospectiveRecovery ? await auditArtifact(api, latest, latest.run_attempt) : null,
-    ...(baselinePolicyProof ? { baselinePolicyProof } : {}),
+    baseline: latest && !candidate.prospectiveRecovery && !fullV2History ? await auditArtifact(api, latest, latest.run_attempt) : null,
+    ...(baselinePolicyProof && !fullV2History ? { baselinePolicyProof } : {}),
     resume: resumeChain.at(-1) ?? null, resumeChain };
 }
 
@@ -1520,6 +1632,14 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   const currentPlan = await evidencePlan(api, qualified, policy);
   requireThat(objectDigest(currentPlan) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
+  if (qualified.fullV2Deployment !== undefined) {
+    await verifyFullV2Admission(api, qualified, options.fullV2Build, currentPlan);
+    const baseGuard = guard;
+    return deployFullV2(api, qualified, report, { ...options, guard: async () => {
+      await baseGuard();
+      await verifyFullV2RunAuthority(api, qualified);
+    }, waitFor, deploymentHistory, validateRender });
+  }
   const receiverMode = validateReceiverAdmissionPlan(qualified, currentPlan, options.receiverBuild);
   if (receiverMode) {
     const reconciledConfig = currentPlan.historicalReconciliations?.find(row => row.runId === receiverConfigFailureRunId);
@@ -2121,8 +2241,9 @@ export async function requireDeploymentAttestation(authorization, qualified, { r
 export async function validateAdmissionJob(api, qualified) {
   const page = await api.executor(`/actions/runs/${qualified.releaseRunId}/attempts/${qualified.releaseRunAttempt}/jobs?per_page=100`);
   const receiverMode = qualified.receiverDeployment !== undefined;
+  const isFullV2 = qualified.fullV2Deployment !== undefined;
   requireThat(page.total_count === page.jobs?.length &&
-    (receiverMode ? page.jobs.length === 5 : [3, 4, 5].includes(page.jobs.length)) &&
+    (receiverMode || isFullV2 ? page.jobs.length === 5 : [3, 4, 5].includes(page.jobs.length)) &&
     new Set(page.jobs.map(job => job.name)).size === page.jobs.length &&
     page.jobs.every(job => job.run_id === Number(qualified.releaseRunId) &&
       job.run_attempt === qualified.releaseRunAttempt), 'ADMISSION_JOB_EVIDENCE_UNVERIFIABLE');
@@ -2131,13 +2252,15 @@ export async function validateAdmissionJob(api, qualified) {
   const production = page.jobs.find(job => job.name === 'Unattended recovery release');
   const baseline = page.jobs.find(job => job.name === 'Capture prospective provider baseline');
   const receiverBuild = page.jobs.find(job => job.name === 'Build pinned M57-M60 receiver assembly');
+  const fullV2Build = page.jobs.find(job => job.name === fullV2BuildJob);
   requireThat(candidate?.status === 'completed' && candidate.conclusion === 'success' &&
     admission?.status === 'completed' && admission.conclusion === 'success' &&
-    (receiverMode ? baseline?.status === 'completed' && baseline.conclusion === 'skipped' :
+    (receiverMode || isFullV2 ? baseline?.status === 'completed' && baseline.conclusion === 'skipped' :
       page.jobs.length === 3 || baseline?.status === 'completed' && baseline.conclusion === 'skipped') &&
     (receiverMode
       ? receiverBuild?.status === 'completed' && receiverBuild.conclusion === 'success'
       : receiverBuild === undefined || receiverBuild.status === 'completed' && receiverBuild.conclusion === 'skipped') &&
+    (isFullV2 ? fullV2Build?.status === 'completed' && fullV2Build.conclusion === 'success' : !fullV2Build) &&
     production?.status === 'in_progress', 'ADMISSION_JOB_NOT_SUCCESSFUL');
 }
 
@@ -2202,6 +2325,7 @@ export async function main(env, options = {}) {
     // Detect accidental reviewer/wait gates before entering the environment job.
     await validateInfrastructure(api, q, policy);
     await validateCandidateProvenance(api, q);
+    if (q.fullV2Deployment !== undefined) await verifyFullV2RunAuthority(api, q);
     const archive = sourceArchive(q.sha);
     writeFileSync(`${env.CANDIDATE_DIR}/source.tar`, archive);
     writeFileSync(`${env.CANDIDATE_DIR}/candidate.json`, JSON.stringify({ ...q,
@@ -2267,7 +2391,11 @@ export async function main(env, options = {}) {
   policyDigest(policy);
   const readSource = options.readSourceDigest ?? (path => gitSourceDigest(env.SOURCE_DIR, q.sha, path));
   const evidence = await verifyGitHubEvidence(api, q, policy, readSource, options.now);
-  const report = createAuditWriter(q, row => appendFileSync(env.RELEASE_REPORT, JSON.stringify(row) + '\n'));
+  const report = createAuditWriter(q, row => {
+    appendFileSync(env.RELEASE_REPORT, JSON.stringify(row) + '\n');
+    if (row.phase === 'fullv2-waiting-before' || row.phase === 'fullv2-waiting-after' || row.phase === 'fullv2-backend-verified')
+      console.log(JSON.stringify(row));
+  });
   failureReport = code => report({ phase: 'failed', code });
   if (mode === 'admit') {
     // GitHub-only admission. No provider or replay-database credentials are read.
@@ -2280,17 +2408,19 @@ export async function main(env, options = {}) {
       catch { throw new ReleaseFailure('RECEIVER_BUILD_IDENTITY_MISMATCH'); }
     }
     const receiverMode = validateReceiverAdmissionPlan(q, plan, receiverBuild);
+    const isFullV2 = q.fullV2Deployment !== undefined;
+    if (isFullV2) await verifyFullV2Admission(api, q, JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')), plan);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
       options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
       verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;
-    const schemaProof = !receiverMode && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
+    const schemaProof = !receiverMode && !isFullV2 && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
     // Match deploy's recovery selection. prospectiveProof comes only from the
     // authenticated baseline and separate owner authorization loaded above.
     // Otherwise retain the original eligibility/compatibility readback; provider
     // credentials remain unavailable and qualification cannot authorize deployment.
-    if (!receiverMode && q.memberRelease === undefined && q.backendSuccessor === undefined &&
+    if (!receiverMode && !isFullV2 && q.memberRelease === undefined && q.backendSuccessor === undefined &&
       !q.qualificationOnly && !plan.baseline && !prospectiveProof)
       validateFirstReleaseRecovery(options.recoveryReadback ?? approvedRecoveryReadback, q, policy, options.now, schemaProof);
     const receipt = createGitHubAdmission(q, policy, exactProof ? { ...evidence, exactSchemaEvidence: exactProof } : evidence, options.now);
@@ -2321,6 +2451,7 @@ export async function main(env, options = {}) {
     schemaReadback: options.schemaReadback,
     recoveryReadback: options.recoveryReadback,
     receiverBuild: q.receiverDeployment !== undefined ? JSON.parse(readFileSync(env.RECEIVER_BUILD_FILE, 'utf8')) : undefined,
+    fullV2Build: q.fullV2Deployment !== undefined ? JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')) : undefined,
     ...options.deploymentOptions, frontendArchive: trustedSourceArchive,
     baselineRows: plan.baseline ? readAuditFile(env.BASELINE_RECEIPT_FILE) : undefined,
     receiptRows: plan.resume ? plan.resumeChain.flatMap(d => readAuditFile(plan.resumeChain.length === 1 ?
@@ -2335,7 +2466,8 @@ export function safeReleaseFailureCode(error) {
     error instanceof HistoricalReconciliationDenied || error instanceof PriorRunNotRecognized ||
     error instanceof ReadinessReleaseDenied || error instanceof ProspectiveBaselineDenied ||
     error instanceof FrontendReleaseDenied || error instanceof FailedFrontendReleaseDenied ||
-    error instanceof BackendSuccessorReleaseDenied || error instanceof ReceiverReleaseDenied) ?
+    error instanceof BackendSuccessorReleaseDenied || error instanceof ReceiverReleaseDenied || error instanceof FullV2Denied ||
+    /^(?:FULLV2_(?:HELD_CONFIGURATION_MISMATCH|RENDER_DRIFT_OR_NOT_DRAINED|RENDER_DEPLOYMENT_MISMATCH|HELD_RUNTIME_UNVERIFIED|VERCEL_ALIAS_DRIFT|RUNTIME_ASSURANCE_AUTHORITY_MISMATCH)|PROTECTED_RUNTIME_READINESS_FAILED)$/.test(error?.message ?? '')) ?
     error.message : 'UNEXPECTED_RELEASE_ERROR';
 }
 

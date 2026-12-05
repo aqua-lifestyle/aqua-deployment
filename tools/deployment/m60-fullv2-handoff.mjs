@@ -16,7 +16,7 @@ export const m60Handoff = Object.freeze({
   deploymentRequestSha256: 'd09471b93e33d6d55a83b5fb920b80d12c1f0859ff4592854bedc43c60778305',
   catalogSha256: 'ab55e2b96d575ad3b7526f46b25d4d6d3957a053abf2d14a360169e36a28bb68'
 });
-const heldSettings = Object.freeze({ ...receiverSettings, ASPNETCORE_ENVIRONMENT: 'Production',
+export const heldSettings = Object.freeze({ ...receiverSettings, ASPNETCORE_ENVIRONMENT: 'Production',
   Bird__Enabled: 'true', Yoco__Mode: 'live', SEED_DEMO_DATA: 'false' });
 const terminal = new Set(['live', 'deactivated', 'build_failed', 'update_failed', 'pre_deploy_failed', 'canceled']);
 const deniedCapabilities = ['aqgreen-flexible-joining-v1', 'programme-approval-queue-v1', 'direct-onyx-checkout-v1'];
@@ -120,14 +120,14 @@ const exactBaselineConfiguration = Object.freeze({ serviceId: m60Handoff.service
   autoDeploy: 'off', blueprintPaused: true, preDeployCommand: '', envGroupFallbackAbsent: true,
   commissioningEvidenceAbsent: true, settings: heldSettings });
 
-function config(view, artifact) {
+export function verifyFullV2HeldConfiguration(view, artifact) {
   check(view?.serviceId === m60Handoff.serviceId && view.databaseId === m60Handoff.databaseId &&
     view.autoDeploy === 'off' && view.blueprintPaused === true && view.preDeployCommand === '' &&
     view.envGroupFallbackAbsent === true && view.commissioningEvidenceAbsent === true &&
     same(view.settings, { ...heldSettings, AQUA_API_ARTIFACT: artifact }), 'FULLV2_HELD_CONFIGURATION_MISMATCH');
 }
 
-function render(view, deployId, source) {
+export function verifyFullV2RenderInventory(view, deployId, source) {
   const rows = view?.deployments;
   check(view?.serviceId === m60Handoff.serviceId && Array.isArray(rows) && rows.length > 0 &&
     new Set(rows.map(row => row.id)).size === rows.length && rows.every(row => id(row.id) && terminal.has(row.status) &&
@@ -139,7 +139,7 @@ function render(view, deployId, source) {
   return live;
 }
 
-function health(response, artifact, source) {
+export function verifyFullV2HeldHealth(response, artifact, source) {
   const body = response?.body?.result ?? response?.body;
   check(response?.status === 200 && response.receiver === artifact && response.recovery === null &&
     body?.buildId === source && body.environment === 'Production' && body.status === 'Healthy' &&
@@ -149,7 +149,7 @@ function health(response, artifact, source) {
   'FULLV2_HELD_RUNTIME_UNVERIFIED');
 }
 
-function alias(view, expected) {
+export function verifyFullV2Alias(view, expected) {
   check(view?.projectId === m60Handoff.projectId && view.teamId === m60Handoff.teamId &&
     view.productionId === expected && view.canonicalAlias?.alias === m60Handoff.productionHost &&
     view.canonicalAlias.deploymentId === expected && view.aliasJobInProgress === false,
@@ -239,13 +239,12 @@ function stagedFrontend(stage, now, candidatePreviewId) {
   return deployment.id;
 }
 
-function runningAssembly(runtime, expectedId, now) {
-  const before = runtime?.before, after = runtime?.after, witness = runtime?.witness;
-  const first = time(before?.observedAt), last = time(after?.observedAt), observed = time(witness?.observedAt);
+export function verifyFullV2InstanceBracket(before, after, observedAt, expectedId, now, source = fullV2Source) {
+  const first = time(before?.observedAt), last = time(after?.observedAt), observed = time(observedAt);
   check(first <= observed && observed <= last && last <= now && now - first <= 120_000,
     'FULLV2_RENDER_OBSERVATION_WINDOW_INVALID');
   const validate = view => {
-    const deploy = render(view, expectedId, fullV2Source);
+    const deploy = verifyFullV2RenderInventory(view, expectedId, source);
     const instance = view.instances?.[0];
     check(Array.isArray(view.instances) && view.instances.length === 1 &&
       new RegExp(`^${m60Handoff.serviceId}-[a-z0-9]{5}$`).test(instance?.id ?? '') &&
@@ -255,10 +254,17 @@ function runningAssembly(runtime, expectedId, now) {
     return { deploy, instance };
   };
   const a = validate(before), b = validate(after);
-  check(same(a, b) && witness.serviceId === m60Handoff.serviceId && witness.instanceId === a.instance.id &&
+  check(same(a, b), 'FULLV2_RUNNING_WEB_HOST_MISMATCH');
+  return a.instance.id;
+}
+
+function runningAssembly(runtime, expectedId, now) {
+  const witness = runtime?.witness;
+  const instanceId = verifyFullV2InstanceBracket(runtime?.before, runtime?.after, witness?.observedAt, expectedId, now);
+  check(witness.serviceId === m60Handoff.serviceId && witness.instanceId === instanceId &&
     witness.sourceSha === fullV2Source && witness.webHostAssemblySha256 === fullV2Backend.webHostAssemblySha256,
   'FULLV2_RUNNING_WEB_HOST_MISMATCH');
-  return a.instance.id;
+  return instanceId;
 }
 
 // Read-only admission of the incumbent boundary. Callers must supply observations
@@ -273,11 +279,11 @@ export function admitHeldM60FullV2(evidence, now = Date.now(), acceptance = m60N
     ciAt <= now && now - ciAt <= 86_400_000, 'FULLV2_EXACT_FRESH_APPLICATION_CI_REQUIRED');
   check(m60?.migrationCount === 60 && m60.catalogSha256 === m60Handoff.catalogSha256 && m60.databaseId === m60Handoff.databaseId,
     'FULLV2_EXACT_M60_REQUIRED');
-  config(baseline?.configuration, 'M57-M60');
-  render(baseline.render, m60ReceiverDeployId, receiverSourceSha);
+  verifyFullV2HeldConfiguration(baseline?.configuration, 'M57-M60');
+  verifyFullV2RenderInventory(baseline.render, m60ReceiverDeployId, receiverSourceSha);
   validateM60ReceiptStoreReadiness(baseline.receiverReadiness);
-  health(baseline.health, 'M57-M60', receiverSourceSha);
-  alias(baseline.web, m60Handoff.productionId);
+  verifyFullV2HeldHealth(baseline.health, 'M57-M60', receiverSourceSha);
+  verifyFullV2Alias(baseline.web, m60Handoff.productionId);
   recoveryEvidence(evidence.rollback, admittedRecovery, baseline.configuration, now);
   preview(evidence.preview, now);
 }
@@ -289,20 +295,20 @@ export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.no
   admitHeldM60FullV2(evidence, now, admittedRecovery);
   const intent = effect => record(Object.freeze({ ...effect, providerWriteBlocked: true }));
   intent({ operation: 'render-select-artifact', serviceId: m60Handoff.serviceId, key: fullV2Backend.selector, value: 'FullV2' });
-  config(simulated.stagedConfiguration, 'FullV2');
-  render(simulated.stagedRender, m60ReceiverDeployId, receiverSourceSha);
-  alias(simulated.stagedWeb, m60Handoff.productionId);
+  verifyFullV2HeldConfiguration(simulated.stagedConfiguration, 'FullV2');
+  verifyFullV2RenderInventory(simulated.stagedRender, m60ReceiverDeployId, receiverSourceSha);
+  verifyFullV2Alias(simulated.stagedWeb, m60Handoff.productionId);
   intent({ operation: 'render-deploy', serviceId: m60Handoff.serviceId, commitId: fullV2Source });
   const target = simulated.acknowledgedRenderDeployId;
   check(id(target) && target !== m60ReceiverDeployId &&
     evidence.baseline.render.deployments.every(row => row.id !== target), 'FULLV2_RENDER_ACKNOWLEDGEMENT_MISMATCH');
-  config(simulated.runningConfiguration, 'FullV2');
+  verifyFullV2HeldConfiguration(simulated.runningConfiguration, 'FullV2');
   const instanceId = runningAssembly(simulated.runtime, target, now);
-  health(simulated.health, 'FullV2', fullV2Source);
+  verifyFullV2HeldHealth(simulated.health, 'FullV2', fullV2Source);
   check(simulated.receiptContinuity?.deploymentId === target && simulated.receiptContinuity.databaseId === m60Handoff.databaseId &&
     simulated.receiptContinuity.migrationCount === 60 && simulated.receiptContinuity.verified === true &&
     hash(simulated.receiptContinuity.evidenceSha256), 'FULLV2_RECEIPT_CONTINUITY_UNVERIFIED');
-  alias(simulated.prePromotionWeb, m60Handoff.productionId);
+  verifyFullV2Alias(simulated.prePromotionWeb, m60Handoff.productionId);
   recoveryEvidence(simulated.rollback, admittedRecovery, evidence.baseline.configuration, now);
   preview(simulated.preview, now);
   // Vercel rebuilds Preview-to-Production promotions with production inputs.
@@ -311,18 +317,18 @@ export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.no
   intent({ operation: 'vercel-stage', projectId: m60Handoff.projectId, sourceSha: fullV2Source,
     sourceManifestSha256: m60Handoff.manifestSha256, assignProductionDomains: false });
   const stagedId = stagedFrontend(simulated.stagedFrontend, now, evidence.preview.deployment.id);
-  alias(simulated.afterStageWeb, m60Handoff.productionId);
-  config(simulated.afterStageConfiguration, 'FullV2');
+  verifyFullV2Alias(simulated.afterStageWeb, m60Handoff.productionId);
+  verifyFullV2HeldConfiguration(simulated.afterStageConfiguration, 'FullV2');
   check(runningAssembly(simulated.afterStageRuntime, target, now) === instanceId,
     'FULLV2_RENDER_INSTANCE_CHANGED_BEFORE_PROMOTION');
-  health(simulated.afterStageHealth, 'FullV2', fullV2Source);
+  verifyFullV2HeldHealth(simulated.afterStageHealth, 'FullV2', fullV2Source);
   recoveryEvidence(simulated.afterStageRollback, admittedRecovery, evidence.baseline.configuration, now);
   intent({ operation: 'vercel-promote', projectId: m60Handoff.projectId, deploymentId: stagedId });
-  alias(simulated.finalWeb, stagedId);
-  config(simulated.finalConfiguration, 'FullV2');
-  render(simulated.finalRender, target, fullV2Source);
+  verifyFullV2Alias(simulated.finalWeb, stagedId);
+  verifyFullV2HeldConfiguration(simulated.finalConfiguration, 'FullV2');
+  verifyFullV2RenderInventory(simulated.finalRender, target, fullV2Source);
   check(simulated.finalRender.instances?.length === 1 && simulated.finalRender.instances[0].id === instanceId,
     'FULLV2_RENDER_INSTANCE_CHANGED_AFTER_PROMOTION');
-  health(simulated.finalHealth, 'FullV2', fullV2Source);
+  verifyFullV2HeldHealth(simulated.finalHealth, 'FullV2', fullV2Source);
   return Object.freeze({ status: 'REHEARSED', deploymentAuthorized: false });
 }

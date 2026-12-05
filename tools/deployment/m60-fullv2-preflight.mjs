@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { qualify } from './release-control.mjs';
+import { readFileSync } from 'node:fs';
 
 export const fullV2Source = '103d9602fd92894ce805a879a3b8c4ed8f7be33a';
 const approvedHead = '192cfce58ad14dc3bfeb24e66a56f3c14886bae1';
@@ -21,10 +21,22 @@ const attestationBodySha256 = 'af7d3b43dadc8c79a3b323d4153250841ebb8e9487d17c368
 const custodian = x => x?.login === 'aqualifestyleclub' && x.id === 307076734;
 const check = (ok, code) => { if (!ok) throw Error(code); };
 
+export function m60FullV2RuntimeAssurance() {
+  const path = 'governance/m60-fullv2-runtime-assurance-authority-20261205.json';
+  const sha256 = '6f2bf75f9cb125e42e63a1021177c3c3ab2d3fb241ca5dec85fb236c9da7e110';
+  const bytes = readFileSync(new URL(`../../${path}`, import.meta.url));
+  check(createHash('sha256').update(bytes).digest('hex') === sha256, 'FULLV2_RUNTIME_ASSURANCE_AUTHORITY_MISMATCH');
+  const { scope, assurance } = JSON.parse(bytes);
+  check(scope.applicationSha === fullV2Source && scope.sourceTree === sourceTree && scope.m60ReceiverDeployId === m60ReceiverDeployId &&
+    scope.buildWebHostAssemblySha256 === fullV2Backend.webHostAssemblySha256, 'FULLV2_RUNTIME_ASSURANCE_AUTHORITY_MISMATCH');
+  return Object.freeze({ authority: Object.freeze({ path, sha256 }), scope: Object.freeze(scope), ...assurance });
+}
+
 // Authentication of completed facts, not a new source of deployment authority.
 // All routes are invoked through the caller's GET-only clients. The M60 proof
 // does not turn the failed receiver workflow into a successful release receipt.
 export async function verifyFullV2Inputs(api, runId) {
+  const { qualify } = await import('./release-control.mjs');
   const [ci, commit, pr, reviews, m60, prior] = await Promise.all([
     qualify(api, runId), api.gh(`/git/commits/${fullV2Source}`), api.gh('/pulls/142'),
     api.gh('/pulls/142/reviews?per_page=100'), api.executor(`/issues/comments/${attestationId}`),
@@ -64,10 +76,10 @@ export function fullV2PreflightRecord(inputs, receiver, providerWitnesses) {
     contract: 'aqua.m60-fullv2-preflight', version: 1, ...inputs, receiver,
     status: missing.length === 0 && (providerWitnesses?.missing ?? []).length === 0 ? 'PRE-DEPLOYMENT READY' : 'BLOCKED',
     providerWrites: false, deploymentAuthorized: false, frontendPromotionAuthorized: false, missing,
-    postDeploymentGates: [{
-      code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true, authenticated: true,
-      stage: 'after-fullv2-backend-deployment-before-frontend-promotion'
-    }],
+    runtimeAssurance: m60FullV2RuntimeAssurance(),
+    postDeploymentGates: ['FULLV2_AUTHENTICATED_ROLLOUT_AND_HELD_RUNTIME', 'FULLV2_INDEPENDENT_M60_RECEIPT_CONTINUITY'].map(code => ({
+      code, required: true, authenticated: true, stage: 'after-fullv2-backend-deployment-before-frontend-promotion'
+    })),
     ...(recovery ? { recovery } : {}),
     requiredOwnerAuthorisation: {
       required: true,

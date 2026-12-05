@@ -185,16 +185,13 @@ service, same M60 database, all holds and the existing frontend; no migration
 or automatic fallback is added. A retained-pair readback is still preferred
 when present.
 
-The production handoff now needs (1) the READY Vercel candidate artifact bound
-to the exact merged source and approved public build inputs, and (2) after the
-FullV2 backend deployment, an authenticated method to bind the running FullV2
-Web Host digest to the exact Render deployment before touching Vercel. The
-digest cannot be observed before that deployment; it is a mandatory
-post-backend-deployment, pre-frontend-promotion gate and is not a missing
-pre-deployment input. Public health, a source SHA, or a local image hash cannot
-substitute for that binding. If a candidate needs building on Vercel, obtain
-separate authorization for a non-production deployment in the existing project,
-without alias promotion.
+For this exact backend handoff the owner accepted the runtime assurance standard
+in `governance/m60-fullv2-runtime-assurance-authority-20261205.json`. It requires
+authenticated source and build provenance, authenticated Render rollout and
+protected held runtime checks, plus independent M60 and receipt continuity.
+The serving-instance DLL checksum is **NOT_VERIFIED**. The local or CI build
+hash is not cryptographic proof of running bytes. This decision does not grant
+frontend authority; any subsequent Vercel operation still has its own gates.
 
 ### Write-blocked handoff sequence
 
@@ -230,7 +227,8 @@ production baseline and receipt-bound Preview ID/host. Admission also matches
 the authenticated deployment readback against that receipt. This evidence
 does not substitute for verification of the distinct staged production build.
 
-The rehearsal checks these operations in order:
+The historical combined handoff rehearsal remains write-blocked, with its own
+stricter fixed-instance and frontend evidence. It checks these operations:
 
 1. Admit the current `M57-M60` receiver, M60, receipt-only readiness, exact held
    configuration, existing Vercel production alias, rollback pair, Preview
@@ -251,6 +249,66 @@ The rehearsal checks these operations in order:
 
 `REHEARSED` attests only to the simulated sequence. Actual release admission
 requires all independent provider evidence and a protected execution binding.
+
+### Held FullV2 backend operation (`aqgreen-fullv2-v1`)
+
+The backend mode of `deploy.yml` requires an independently exact-head-approved
+executor merge and a **separate, first-attempt owner dispatch** (`aqualifestyleclub`,
+protected `main`). Supply `release_mode=aqgreen-fullv2-v1`,
+`sha=103d9602fd92894ce805a879a3b8c4ed8f7be33a`, the fresh exact application
+`ci_run_id` and `ci_run_attempt`, `qualification_only=false`, and
+`prospective_mode=none`. A local build, this document, and a workflow merge do
+not authorize that dispatch. Refreshing application CI may trigger the ordinary
+automatic dispatcher; account for that before refreshing the source run.
+
+1. Build the exact source's `runtime` image without provider credentials and
+   verify the approved Web Host DLL hash. GitHub-only admission authenticates the
+   required CI report, the scoped M60 and recovery evidence, and the original
+   receiver admission/audit through failed run `47027739582/1`. This checkpoint
+   is not a successful release or a claim about current production.
+2. The protected job checks the exact pinned receiver rollout, sole instance,
+   service selector, held settings, database binding, health, M60 receipt
+   readiness and unchanged frontend alias. It publishes the `fullv2-waiting-before`
+   locator and requires an independent, current M60 and receipt-integrity SQL
+   observation before any write.
+3. Stage only `AQUA_API_ARTIFACT=FullV2` via Render's single-key `PUT`. Recheck
+   the selector and incumbent, then `POST /v1/services/{serviceId}/deploys` with
+   the exact FullV2 commit. Retain the acknowledgement and wait for that deploy
+   to be uniquely live and newest, with the old receiver drained. Any missing,
+   ambiguous or failed provider acknowledgement stops for readback; do not rerun
+   this workflow or undo the selector automatically.
+4. Recheck held settings, protected runtime readiness, health and the unchanged
+   frontend alias. The `fullv2-waiting-after` locator requests the independent
+   SQL continuity evidence. The last Render readback must still match the
+   API-triggered rollout and instance. The `fullv2-backend-verified` audit
+   records the build hash and the separately disclosed serving checksum status
+   `NOT_VERIFIED`, with `rollbackVerified=false`. This mode cannot promote a
+   frontend; the receipt has `frontendPromotionAuthorized=false`.
+
+#### Independent SQL observations (no raw database or credential data)
+
+While the production step is running, use the exact locator emitted in the live
+workflow log. Post an unedited JSON comment to executor issue #96 for each
+observation. The common fields are `releaseRunId` (string), `releaseRunAttempt`
+(`1`), `executorSha`, `phase` (`before` or `after`), `deployId`, `instanceId`,
+`serviceId`, `sourceSha`, `readinessSha256` copied from the locator, and
+`observedAt` (UTC observation timestamp). The job brackets the measurement with
+authenticated Render reads; it rejects instance drift, late evidence, and
+duplicates. Each phase waits at most eight minutes; take and publish the SQL
+snapshot near the deployment boundary. Do not edit or reuse a comment from a
+different run.
+
+- **Independent SQL custodian (`aqualifestyleclub`):** use contract
+  `aqua.fullv2-sql-observation-v1`. Use the existing read-only SQL observation
+  method to report `databaseId`, `catalogSha256`, `migrationCount` (`60`),
+  `readOnlyTransaction` and `receiptIntegrityVerified` (both `true`), and
+  `receiptsSha256`, `heldInboxSha256`, `paymentsSha256`, `cutoverSha256`. For
+  `after`, also include the locator's `beforeObservationSha256`,
+  `existingReceiptRowsUnchanged` and `existingHeldInboxRowsUnchanged` (both
+  `true`), `interveningActivity` equal to `VERIFIED_HELD_RECEIPT_APPEND_ONLY`,
+  and `interveningActivitySha256` (digest of the redacted reconciliation, which
+  may record no activity). Compare the baseline rows and explain any legitimate
+  held-receipt appends; payment and cutover digests must remain unchanged.
 
 ## Post-receiver M58-M60 one-off job
 
