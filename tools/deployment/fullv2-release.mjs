@@ -12,13 +12,14 @@ const deny = (ok, code) => { if (!ok) throw new FullV2Denied(code); };
 const digest = v => typeof v === 'string' && /^[a-f0-9]{64}$/.test(v) && !/^0+$/.test(v);
 const time = v => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(v) ? Date.parse(v) : NaN;
 const sqlCustodian = { id: 307076734, login: 'aqualifestyleclub' };
+const qualificationOperator = { id: 86495928, login: 'Xolani-M' };
 const matches = (a, b) => a?.id === b.id && a.login === b.login;
 const issue = '/issues/96';
 const deployIdPattern = /^dep-[a-z0-9]+$/;
 const pendingDeploys = new Set(['created', 'queued', 'build_in_progress', 'pre_deploy_in_progress', 'update_in_progress']);
 
 export function validateFullV2Purpose(q) {
-  deny(q?.fullV2Deployment === fullV2Mode && q.sha === fullV2Source && q.qualificationOnly === false &&
+  deny(q?.fullV2Deployment === fullV2Mode && q.sha === fullV2Source && typeof q.qualificationOnly === 'boolean' &&
     q.releaseRunAttempt === 1 && q.renderServiceId === m60Handoff.serviceId &&
     q.vercelProjectId === m60Handoff.projectId && q.vercelTeamId === m60Handoff.teamId &&
     ['receiverDeployment', 'exactSchemaQualification', 'prospectiveMode', 'prospectiveRecovery', 'memberRelease',
@@ -43,10 +44,14 @@ export function fullV2RuntimeAudit() {
 }
 
 export async function verifyFullV2RunAuthority(api, q) {
+  validateFullV2Purpose(q);
   const run = await api.executor(`/actions/runs/${q.releaseRunId}`);
-  deny(String(run.id) === q.releaseRunId && run.head_sha === q.executorSha && run.run_attempt === 1 &&
-    run.status === 'in_progress' && matches(run.actor, sqlCustodian) && matches(run.triggering_actor, sqlCustodian),
-  'FULLV2_OWNER_DISPATCH_REQUIRED');
+  // Either standing operator can run the provider-free qualification. Only
+  // the owner can dispatch a release, and the original actor must still match.
+  const operators = q.qualificationOnly ? [sqlCustodian, qualificationOperator] : [sqlCustodian];
+  deny(String(run?.id) === q.releaseRunId && run.head_sha === q.executorSha && run.run_attempt === 1 &&
+    run.status === 'in_progress' && operators.some(operator => matches(run.actor, operator) && matches(run.triggering_actor, operator)),
+  q.qualificationOnly ? 'FULLV2_QUALIFICATION_OPERATOR_REQUIRED' : 'FULLV2_OWNER_DISPATCH_REQUIRED');
 }
 
 export async function verifyFullV2Admission(api, q, build, plan) {
@@ -107,6 +112,7 @@ function checkedView(view, deployId, sha, rolloutCreatedAt) {
 }
 
 export async function deployFullV2(api, q, report, options) {
+  deny(q?.qualificationOnly === false, 'QUALIFICATION_ONLY_CANNOT_DEPLOY');
   validateFullV2Build(options.fullV2Build, q);
   const assurance = fullV2RuntimeAudit();
   const { guard, waitFor, deploymentHistory, validateRender } = options;

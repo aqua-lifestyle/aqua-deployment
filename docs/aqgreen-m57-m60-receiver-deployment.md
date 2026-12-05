@@ -261,6 +261,14 @@ protected `main`). Supply `release_mode=aqgreen-fullv2-v1`,
 not authorize that dispatch. Refreshing application CI may trigger the ordinary
 automatic dispatcher; account for that before refreshing the source run.
 
+For a protected, write-blocked admission use the same pinned FullV2 inputs
+with `qualification_only=true`. Either `aqualifestyleclub` or `Xolani-M` may
+start a first qualification attempt on protected executor `main`. The build
+and authenticated GitHub admission run without provider credentials; production
+is skipped. The receipt binds the qualification-only purpose and cannot be used
+for a release. Live SQL and provider pre/post checks remain part of a separately
+authorized release.
+
 1. Build the exact source's `runtime` image without provider credentials and
    verify the approved Web Host DLL hash. GitHub-only admission authenticates the
    required CI report, the scoped M60 and recovery evidence, and the original

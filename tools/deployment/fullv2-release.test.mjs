@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { clients, deploymentHistory, freezeCandidate, releaseKey, targets, validateAdmissionJob,
+import { clients, deploy, deploymentHistory, freezeCandidate, releaseKey, standingPolicy, targets, validateAdmissionJob, validatePolicy,
   validateDispatchInputs, validateRender, waitFor } from './release-control.mjs';
+import { createGitHubAdmission, validateGitHubAdmission } from './github-evidence.mjs';
 import { fullV2Mode, deployFullV2, validateFullV2Build, verifyFullV2RunAuthority } from './fullv2-release.mjs';
 import { readFullV2HistoryCheckpoint, readFullV2ReceiverFailure } from './fullv2-execution-evidence.mjs';
 import { fullV2Source, fullV2Backend, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
@@ -179,7 +180,7 @@ test('rejected, ambiguous or unverified operations never retry, repair or touch 
 test('purpose and build are pinned, and only a fresh owner dispatch can request the FullV2 operation', async () => {
   const dispatch = { release_mode: fullV2Mode, ci_run_id: source.ciRunId, ci_run_attempt: '2', sha: fullV2Source };
   assert.equal(validateDispatchInputs(dispatch).releaseMode, fullV2Mode);
-  for (const drift of [{ sha: receiverSourceSha }, { qualification_only: true }, { prospective_mode: 'capture-baseline' }])
+  for (const drift of [{ sha: receiverSourceSha }, { prospective_mode: 'capture-baseline' }])
     assert.throws(() => validateDispatchInputs({ ...dispatch, ...drift }), /FULLV2_RELEASE_SCOPE_REQUIRED/);
   assert.throws(() => freezeCandidate(source, { ...env, GITHUB_RUN_ATTEMPT: '2' }, undefined, false, fullV2Mode), /FULLV2_RELEASE_SCOPE_REQUIRED/);
   assert.notEqual(releaseKey(qualified), releaseKey(freezeCandidate(source, env)));
@@ -188,6 +189,37 @@ test('purpose and build are pinned, and only a fresh owner dispatch can request 
   const run = { id: Number(releaseRunId), run_attempt: 1, status: 'in_progress', head_sha: executorSha, actor: custodian, triggering_actor: custodian };
   await verifyFullV2RunAuthority({ executor: async () => run }, qualified);
   await assert.rejects(verifyFullV2RunAuthority({ executor: async () => ({ ...run, triggering_actor: operator }) }, qualified), /FULLV2_OWNER_DISPATCH_REQUIRED/);
+  await assert.rejects(verifyFullV2RunAuthority({ executor: async () => ({ ...run, actor: operator, triggering_actor: operator }) },
+    qualified), /FULLV2_OWNER_DISPATCH_REQUIRED/);
+});
+
+test('FullV2 qualification binds the pinned build and operator to a nondeployable receipt', async () => {
+  const dispatch = { release_mode: fullV2Mode, ci_run_id: source.ciRunId, ci_run_attempt: '2', sha: fullV2Source };
+  assert.equal(validateDispatchInputs({ ...dispatch, qualification_only: 'true' }).qualificationOnly, true);
+  assert.equal(validateDispatchInputs({ ...dispatch, qualification_only: 'false' }).qualificationOnly, false);
+  assert.throws(() => validateDispatchInputs({ ...dispatch, qualification_only: true, sha: receiverSourceSha }), /FULLV2_RELEASE_SCOPE_REQUIRED/);
+  const q = freezeCandidate(source, env, standingPolicy, true, fullV2Mode);
+  validateFullV2Build(buildIdentity, q);
+  assert.throws(() => validateFullV2Build({ ...buildIdentity, sourceSha: receiverSourceSha }, q), /FULLV2_BUILD_IDENTITY_MISMATCH/);
+  const run = { id: Number(releaseRunId), run_attempt: 1, status: 'in_progress', head_sha: executorSha };
+  const runAs = (actor, triggering_actor) => ({ executor: async () => ({ ...run, actor, triggering_actor }) });
+  for (const trusted of [custodian, operator]) await verifyFullV2RunAuthority(runAs(trusted, trusted), q);
+  await assert.rejects(verifyFullV2RunAuthority(runAs(operator, custodian), q), /FULLV2_QUALIFICATION_OPERATOR_REQUIRED/);
+  await assert.rejects(verifyFullV2RunAuthority(runAs({ ...operator, id: 1 }, { ...operator, id: 1 }), q), /FULLV2_QUALIFICATION_OPERATOR_REQUIRED/);
+
+  const now = () => Date.parse(at(30));
+  const evidence = { ...source, mode: 'github-evidence-v1', policySha256: q.policySha256,
+    inventorySha256: standingPolicy.authorization.inventorySha256, completedAt: at(10) };
+  const receipt = createGitHubAdmission(q, standingPolicy, evidence, now);
+  assert.equal(receipt.fullV2Deployment, fullV2Mode);
+  assert.equal(receipt.qualificationOnly, true);
+  validateGitHubAdmission(receipt, q, standingPolicy, evidence, now);
+  assert.throws(() => validateGitHubAdmission(receipt, qualified, standingPolicy, evidence, now), /ADMISSION_RECEIPT_MISMATCH/);
+  assert.throws(() => validateGitHubAdmission({ ...receipt, qualificationOnly: false }, qualified, standingPolicy, evidence, now), /ADMISSION_RECEIPT_MISMATCH/);
+  const forbidden = new Proxy({}, { get() { assert.fail('Qualification must deny before any API access'); } });
+  assert.throws(() => validatePolicy(q, forbidden), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
+  await assert.rejects(deploy(forbidden, q, standingPolicy, () => {}), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
+  await assert.rejects(deployFullV2(forbidden, q, () => {}, forbidden), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
 });
 
 test('FullV2 credentials cannot be used for generic Render writes, jobs, or any Vercel mutation', async () => {

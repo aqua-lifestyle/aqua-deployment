@@ -236,8 +236,8 @@ export function validateDispatchInputs(inputs) {
     inputs.sha === exactSchemaSha && inputs.ci_run_id === exactSchemaCiRun, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   if (releaseMode === receiverReleaseMode) requireThat((mode === false || mode === 'false') &&
     prospectiveMode === 'none' && inputs.sha === receiverSourceSha, 'RECEIVER_RELEASE_SCOPE_REQUIRED');
-  if (releaseMode === fullV2Mode) requireThat((mode === false || mode === 'false') &&
-    prospectiveMode === 'none' && inputs.sha === fullV2Source, 'FULLV2_RELEASE_SCOPE_REQUIRED');
+  if (releaseMode === fullV2Mode) requireThat(prospectiveMode === 'none' && inputs.sha === fullV2Source,
+    'FULLV2_RELEASE_SCOPE_REQUIRED');
   if (prospectiveMode === 'capture-baseline') requireThat((mode === true || mode === 'true') &&
     !inputs.recovery_baseline_run_id && !inputs.recovery_baseline_sha256, 'EXECUTOR_INPUT_INVALID');
   else if (prospectiveMode === 'authorize') requireThat((mode === false || mode === 'false') &&
