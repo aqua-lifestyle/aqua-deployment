@@ -102,8 +102,12 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   try {
     const evidence = await verifyLiveReceiver(process.env);
     writeFileSync(process.env.RECEIVER_VERIFICATION_OUTPUT, JSON.stringify(evidence, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
-    if (evidence.contract === 'aqua.m60-fullv2-preflight' && process.env.GITHUB_STEP_SUMMARY)
-      appendFileSync(process.env.GITHUB_STEP_SUMMARY, 'FullV2 preflight: **BLOCKED**. Receiver and M60 observation only; no release admission.\n');
+    if (evidence.contract === 'aqua.m60-fullv2-preflight' && process.env.GITHUB_STEP_SUMMARY) {
+      const detail = evidence.status === 'PRE-DEPLOYMENT READY'
+        ? 'Receiver, M60, Vercel candidate and the scoped native-recovery limitation are authenticated. The authenticated FullV2 Web Host digest remains a post-backend-deployment, pre-frontend-promotion gate. No deployment or promotion is authorized.'
+        : 'Receiver and M60 observation only; no release admission.';
+      appendFileSync(process.env.GITHUB_STEP_SUMMARY, `FullV2 preflight: **${evidence.status}**. ${detail}\n`);
+    }
   } catch (error) {
     // Never report a provider body, URL or token on error.
     const safe = /^(?:(?:LIVE_RECEIVER|FULLV2|CI)_[A-Z_]+|PROTECTED_RUNTIME_READINESS_FAILED|RECEIVER_READINESS_FAILED)$/;

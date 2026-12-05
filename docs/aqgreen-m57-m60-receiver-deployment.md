@@ -165,22 +165,36 @@ store, `Held`, and exactly 60 migrations. The older receiver-only source path
 still requires M57.
 
 The `aqua.m60-fullv2-preflight` artifact records the intended `FullV2` selector
-and local Web Host SHA-256. It is explicitly `BLOCKED`, cannot issue an admission
-receipt, and has no provider write credentials. The historical GitHub CI job
+and local Web Host SHA-256. With the exact receiver, M60, Vercel candidate
+provenance and scoped recovery acceptance authenticated it reports
+`PRE-DEPLOYMENT READY`; otherwise it is `BLOCKED`. It cannot issue an admission
+receipt and has no provider write credentials. The historical GitHub CI job
 inventory is checked here; fresh CI and mandatory security artifact verification
 remain required by release admission. The failed receiver workflow is not adopted
 as a successful predecessor.
 
-The production handoff needs three further proof inputs: (1) authenticated Render
-retention and rollback configuration for `dep-dc8e6vk9v7es738tjs4g`, including
-the same M60 database, receipt-only holds and artifact selection; (2) an
-authenticated method to bind the running FullV2 Web Host digest to the exact
-Render deployment before touching Vercel; and (3) the READY Vercel candidate
-artifact bound to the exact merged source and approved public build inputs. The
-current FullV2 readiness response does not disclose the Web Host digest. Public
-health, a source SHA, or a local image hash cannot substitute for that binding.
-If a candidate needs building on Vercel, obtain separate authorization for a
-non-production deployment in the existing project, without alias promotion.
+The owner accepted the documented limitations of the existing native Render
+recovery mechanisms for this exact handoff in
+`governance/m60-fullv2-native-recovery-authority-20261205.json`. That scoped
+record preserves `exactBuildRetention=NOT_VERIFIED`,
+`cachedArtifactEligibility=NOT_VERIFIED`, `rebuildReproducibility=UNKNOWN` and
+`recoveryTime=UNKNOWN`, sets `rollbackVerified=false`, and does not assert that
+an artifact was retained. Controlled recovery remains, when separately
+authorized, the exact approved M57-M60 receiver source rebuilt on the same
+service, same M60 database, all holds and the existing frontend; no migration
+or automatic fallback is added. A retained-pair readback is still preferred
+when present.
+
+The production handoff now needs (1) the READY Vercel candidate artifact bound
+to the exact merged source and approved public build inputs, and (2) after the
+FullV2 backend deployment, an authenticated method to bind the running FullV2
+Web Host digest to the exact Render deployment before touching Vercel. The
+digest cannot be observed before that deployment; it is a mandatory
+post-backend-deployment, pre-frontend-promotion gate and is not a missing
+pre-deployment input. Public health, a source SHA, or a local image hash cannot
+substitute for that binding. If a candidate needs building on Vercel, obtain
+separate authorization for a non-production deployment in the existing project,
+without alias promotion.
 
 ### Write-blocked handoff sequence
 
@@ -203,7 +217,9 @@ cookie, or an access token on GitHub. The rollback observation binds the exact
 provider retention and held configuration readbacks to the receiver deployment,
 its assembly, the M60 database, and the existing Vercel rollback target via
 the `render` and `web` evidence fields. A dashboard link alone is not retention
-evidence. This path does not admit an exact-source rebuild as a substitute.
+evidence. If that readback is absent, this exact handoff may instead use the
+scoped 2026-12-05 acceptance; that records an accepted limitation, not a verified
+rollback, and adds no automatic rebuild or fallback.
 
 For the one owner-approved sealed prebuilt output, the same independent
 custodian may instead post an unedited `aqua.vercel-prebuilt-preview-receipt-v1`

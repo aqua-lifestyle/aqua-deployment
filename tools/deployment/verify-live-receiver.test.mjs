@@ -134,13 +134,16 @@ test('exact merged FullV2 preflight checks independent M60 evidence and a fresh 
   assert.equal(result.status, 'BLOCKED');
   assert.equal(result.deploymentAuthorized, false);
   assert.equal(result.frontendPromotionAuthorized, false);
-  assert.deepEqual(result.providerWitnesses.missing, ['FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED', 'FULLV2_M60_ROLLBACK_UNVERIFIED']);
-  assert.deepEqual(result.missing, ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION',
-    'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE']);
+  assert.deepEqual(result.providerWitnesses.missing, ['FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED']);
+  assert.deepEqual(result.missing, ['VERCEL_CANDIDATE_PROVENANCE']);
+  assert.equal(result.recovery.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
+  assert.equal(result.recovery.rollbackVerified, false);
+  assert.deepEqual(result.postDeploymentGates, [{ code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true,
+    authenticated: true, stage: 'after-fullv2-backend-deployment-before-frontend-promotion' }]);
   assert.ok(!JSON.stringify(result).includes('token-canary'));
 });
 
-test('an authenticated prebuilt Preview receipt clears only the Vercel candidate provenance gap', async () => {
+test('an authenticated prebuilt Preview receipt and scoped recovery acceptance complete pre-deployment admission', async () => {
   const observedAt = new Date(Date.now() - 60_000).toISOString();
   const createdAt = new Date().toISOString();
   const receipt = {
@@ -167,8 +170,21 @@ test('an authenticated prebuilt Preview receipt clears only the Vercel candidate
   const result = await verifyLiveReceiver(fullV2Env,
     fullV2Fixture({ mutate: (_, execution) => { execution['/issues/96/comments?per_page=100'] = [row]; } }));
   assert.equal(result.providerWitnesses.prebuiltPreview.deploymentId, receipt.deploymentId);
-  assert.deepEqual(result.providerWitnesses.missing, ['FULLV2_M60_ROLLBACK_UNVERIFIED']);
-  assert.deepEqual(result.missing, ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'FULLV2_RUNNING_WEB_HOST_DIGEST']);
+  assert.deepEqual(result.providerWitnesses.missing, []);
+  assert.deepEqual(result.missing, []);
+  assert.equal(result.status, 'PRE-DEPLOYMENT READY');
+  assert.equal(result.deploymentAuthorized, false);
+  assert.equal(result.frontendPromotionAuthorized, false);
+  assert.equal(result.recovery.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
+  assert.equal(result.recovery.rollbackVerified, false);
+  assert.deepEqual(result.recovery.acceptedLimitations, {
+    exactBuildRetention: 'NOT_VERIFIED', cachedArtifactEligibility: 'NOT_VERIFIED',
+    rebuildReproducibility: 'UNKNOWN', recoveryTime: 'UNKNOWN'
+  });
+  assert.deepEqual(result.postDeploymentGates, [{ code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true,
+    authenticated: true, stage: 'after-fullv2-backend-deployment-before-frontend-promotion' }]);
+  assert.deepEqual(result.requiredOwnerAuthorisation, { required: true,
+    scope: ['production-deployment', 'fullv2-selector-and-provider-writes', 'recovery-rehearsal', 'frontend-promotion'] });
   assert.ok(!JSON.stringify(result).includes('token-canary'));
 });
 

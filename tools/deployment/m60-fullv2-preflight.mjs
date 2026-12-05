@@ -54,11 +54,24 @@ export async function verifyFullV2Inputs(api, runId) {
 export function fullV2PreflightRecord(inputs, receiver, providerWitnesses) {
   check(receiver?.renderDeployId === m60ReceiverDeployId && receiver.readiness?.appliedMigrationCount === 60,
     'FULLV2_LIVE_M60_RECEIVER_REQUIRED');
-  const missing = ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE'];
+  const missing = ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'VERCEL_CANDIDATE_PROVENANCE'];
   if (providerWitnesses?.prebuiltPreview) missing.splice(missing.indexOf('VERCEL_CANDIDATE_PROVENANCE'), 1);
+  const recovery = providerWitnesses?.rollbackReadbackId
+    ? { status: 'RETAINED_PAIR_READBACK_PRESENT', rollbackReadbackId: providerWitnesses.rollbackReadbackId }
+    : providerWitnesses?.recoveryAcceptance;
+  if (recovery) missing.splice(missing.indexOf('RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION'), 1);
   return {
     contract: 'aqua.m60-fullv2-preflight', version: 1, ...inputs, receiver,
-    status: 'BLOCKED', providerWrites: false, deploymentAuthorized: false, frontendPromotionAuthorized: false,
-    missing
+    status: missing.length === 0 && (providerWitnesses?.missing ?? []).length === 0 ? 'PRE-DEPLOYMENT READY' : 'BLOCKED',
+    providerWrites: false, deploymentAuthorized: false, frontendPromotionAuthorized: false, missing,
+    postDeploymentGates: [{
+      code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true, authenticated: true,
+      stage: 'after-fullv2-backend-deployment-before-frontend-promotion'
+    }],
+    ...(recovery ? { recovery } : {}),
+    requiredOwnerAuthorisation: {
+      required: true,
+      scope: ['production-deployment', 'fullv2-selector-and-provider-writes', 'recovery-rehearsal', 'frontend-promotion']
+    }
   };
 }

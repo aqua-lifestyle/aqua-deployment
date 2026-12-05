@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { objectDigest } from './github-evidence.mjs';
 import { fullV2Backend, fullV2Source, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
+import { m60RecoveryAuthorityPath, m60RecoveryAuthoritySha256, m60RecoveryAuthorityUrl, validateM60RecoveryAcceptance } from './m60-fullv2-recovery-authority.mjs';
 import { receiverAssemblySha256, receiverSettings, receiverSourceSha, validateM60ReceiptStoreReadiness } from './receiver-release.mjs';
 import { observeCompiledPublicInputs } from './vercel-source.mjs';
 
@@ -37,11 +39,26 @@ const sealedPreview = Object.freeze({
   compiledAssets: Object.freeze([Object.freeze({ path: '/_next/static/chunks/2m5hsb_21t5-_.js',
     sha256: '5ff5d02c83f28d2670067e39042401674f127029eeee226d80214a2cf826f199', bytes: 21705 })])
 });
+const recoveryScope = Object.freeze({
+  applicationSha: fullV2Source, sourceTree: sealedPreview.sourceTree,
+  renderServiceId: m60Handoff.serviceId, databaseId: m60Handoff.databaseId,
+  m60ReceiverDeployId, receiverSourceSha, receiverAssemblySha256, m60MigrationCount: 60,
+  m60CatalogSha256: m60Handoff.catalogSha256,
+  fullV2WebHostAssemblySha256: fullV2Backend.webHostAssemblySha256,
+  vercelProjectId: m60Handoff.projectId, vercelTeamId: m60Handoff.teamId,
+  productionId: m60Handoff.productionId, productionHost: m60Handoff.productionHost
+});
+let cachedRecoveryAcceptance;
+export function m60NativeRecoveryAcceptance() {
+  cachedRecoveryAcceptance ??= validateM60RecoveryAcceptance(readFileSync(m60RecoveryAuthorityUrl), recoveryScope);
+  return cachedRecoveryAcceptance;
+}
 
 // The provider clients cannot disclose either the protected static body or the
 // rollback snapshot. Use separate readbacks from the existing custodian, not a
 // launch parameter that merely says those gates passed. Ignore discussion text.
-export async function readHeldM60ProviderWitnesses(executor, now = Date.now()) {
+export async function readHeldM60ProviderWitnesses(executor, now = Date.now(), acceptance = m60NativeRecoveryAcceptance()) {
+  const recoveryAcceptance = acceptedRecovery(acceptance);
   const comments = await executor('/issues/96/comments?per_page=100');
   check(Array.isArray(comments) && comments.length < 100, 'FULLV2_CUSTODIAN_INVENTORY_UNVERIFIED');
   function select(contract) {
@@ -93,11 +110,10 @@ export async function readHeldM60ProviderWitnesses(executor, now = Date.now()) {
       compiledInputsSha256: r.compiledInputsSha256 });
     prebuiltWitnesses.add(authenticated);
   }
-  if (!rollback) missing.push('FULLV2_M60_ROLLBACK_UNVERIFIED');
-  else recovery(rollback.value, exactBaselineConfiguration, now);
+  if (rollback) recovery(rollback.value, exactBaselineConfiguration, now);
   return { missing, ...(compiled ? { previewCaptureId: compiled.id, ...compiled.observation } : {}),
     ...(authenticated ? { prebuiltPreview: authenticated } : {}),
-    ...(rollback ? { rollbackReadbackId: rollback.id } : {}) };
+    ...(rollback ? { rollbackReadbackId: rollback.id } : {}), recoveryAcceptance };
 }
 
 const exactBaselineConfiguration = Object.freeze({ serviceId: m60Handoff.serviceId, databaseId: m60Handoff.databaseId,
@@ -150,6 +166,29 @@ function recovery(value, baseline, now) {
     value.web.deploymentId === m60Handoff.productionId && value.web.projectId === m60Handoff.projectId &&
     hash(value.web.evidenceSha256) && time(value.observedAt) <= now && now - time(value.observedAt) <= 3_600_000,
   'FULLV2_M60_ROLLBACK_UNVERIFIED');
+}
+
+function acceptedRecovery(acceptance) {
+  check(acceptance?.contract === 'aqua.m60-fullv2-native-recovery-acceptance' && acceptance.version === 1 &&
+    acceptance.status === 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION' && acceptance.rollbackVerified === false &&
+    acceptance.authority?.path === m60RecoveryAuthorityPath &&
+    acceptance.authority.sha256 === m60RecoveryAuthoritySha256 &&
+    acceptance.authority.businessDecisionStatus === 'CONFIRMED' &&
+    acceptance.scopeSha256 === objectDigest(recoveryScope) &&
+    acceptance.acceptedLimitations?.exactBuildRetention === 'NOT_VERIFIED' &&
+    acceptance.acceptedLimitations.cachedArtifactEligibility === 'NOT_VERIFIED' &&
+    acceptance.acceptedLimitations.rebuildReproducibility === 'UNKNOWN' &&
+    acceptance.acceptedLimitations.recoveryTime === 'UNKNOWN' &&
+    acceptance.recoveryMechanism?.automaticFallback === false &&
+    acceptance.providerWrites === false && acceptance.deploymentAuthorized === false &&
+    acceptance.frontendPromotionAuthorized === false,
+  'FULLV2_M60_RECOVERY_AUTHORITY_UNVERIFIED');
+  return acceptance;
+}
+
+function recoveryEvidence(value, acceptance, baseline, now) {
+  if (value !== undefined) { recovery(value, baseline, now); return; }
+  acceptedRecovery(acceptance);
 }
 
 function preview(input, now) {
@@ -225,8 +264,9 @@ function runningAssembly(runtime, expectedId, now) {
 // Read-only admission of the incumbent boundary. Callers must supply observations
 // from their authenticated provider/evidence readers, not editable dispatch input.
 // These checks do not grant authority to execute the resulting operation intents.
-export function admitHeldM60FullV2(evidence, now = Date.now()) {
+export function admitHeldM60FullV2(evidence, now = Date.now(), acceptance = m60NativeRecoveryAcceptance()) {
   const { baseline, application, m60 } = evidence;
+  const admittedRecovery = acceptedRecovery(acceptance);
   const ciAt = time(application?.ciCompletedAt);
   check(application?.sha === fullV2Source && hash(application.securityEvidenceSha256) &&
     /^\d+$/.test(application.ciRunId ?? '') && Number.isSafeInteger(application.ciRunAttempt) && application.ciRunAttempt > 0 &&
@@ -238,14 +278,15 @@ export function admitHeldM60FullV2(evidence, now = Date.now()) {
   validateM60ReceiptStoreReadiness(baseline.receiverReadiness);
   health(baseline.health, 'M57-M60', receiverSourceSha);
   alias(baseline.web, m60Handoff.productionId);
-  recovery(evidence.rollback, baseline.configuration, now);
+  recoveryEvidence(evidence.rollback, admittedRecovery, baseline.configuration, now);
   preview(evidence.preview, now);
 }
 
 // A bounded rehearsal. A transcript supplies hypothetical acknowledgements and
 // post-operation readings. No fetch, callback that writes, or deploy mode exists.
-export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.now()) {
-  admitHeldM60FullV2(evidence, now);
+export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.now(), acceptance = m60NativeRecoveryAcceptance()) {
+  const admittedRecovery = acceptedRecovery(acceptance);
+  admitHeldM60FullV2(evidence, now, admittedRecovery);
   const intent = effect => record(Object.freeze({ ...effect, providerWriteBlocked: true }));
   intent({ operation: 'render-select-artifact', serviceId: m60Handoff.serviceId, key: fullV2Backend.selector, value: 'FullV2' });
   config(simulated.stagedConfiguration, 'FullV2');
@@ -262,7 +303,7 @@ export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.no
     simulated.receiptContinuity.migrationCount === 60 && simulated.receiptContinuity.verified === true &&
     hash(simulated.receiptContinuity.evidenceSha256), 'FULLV2_RECEIPT_CONTINUITY_UNVERIFIED');
   alias(simulated.prePromotionWeb, m60Handoff.productionId);
-  recovery(simulated.rollback, evidence.baseline.configuration, now);
+  recoveryEvidence(simulated.rollback, admittedRecovery, evidence.baseline.configuration, now);
   preview(simulated.preview, now);
   // Vercel rebuilds Preview-to-Production promotions with production inputs.
   // Stage the approved bytes without assigning domains, then confirm the new
@@ -275,7 +316,7 @@ export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.no
   check(runningAssembly(simulated.afterStageRuntime, target, now) === instanceId,
     'FULLV2_RENDER_INSTANCE_CHANGED_BEFORE_PROMOTION');
   health(simulated.afterStageHealth, 'FullV2', fullV2Source);
-  recovery(simulated.afterStageRollback, evidence.baseline.configuration, now);
+  recoveryEvidence(simulated.afterStageRollback, admittedRecovery, evidence.baseline.configuration, now);
   intent({ operation: 'vercel-promote', projectId: m60Handoff.projectId, deploymentId: stagedId });
   alias(simulated.finalWeb, stagedId);
   config(simulated.finalConfiguration, 'FullV2');

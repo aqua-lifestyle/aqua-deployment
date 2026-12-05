@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { objectDigest } from './github-evidence.mjs';
-import { admitHeldM60FullV2, m60Handoff as p, readHeldM60ProviderWitnesses, rehearseHeldM60FullV2 } from './m60-fullv2-handoff.mjs';
+import { admitHeldM60FullV2, m60Handoff as p, m60NativeRecoveryAcceptance, readHeldM60ProviderWitnesses, rehearseHeldM60FullV2 } from './m60-fullv2-handoff.mjs';
 import { fullV2Backend, fullV2Source, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { receiverAssemblySha256, receiverSettings, receiverSourceSha } from './receiver-release.mjs';
 
@@ -150,14 +150,46 @@ test('protected preflight accepts only independent, unedited and exact provider 
     assert.equal(path, '/issues/96/comments?per_page=100');
     return inputs;
   }, now);
-  assert.deepEqual(await read([staticReadback, rollbackReadback]), { missing: [], previewCaptureId: 1, rollbackReadbackId: 2,
-    path: '/_next/static/chunks/synthetic.js', assetSha256: 'a'.repeat(64), compiledInputsSha256: p.publicBuildInputsSha256 });
+  const withRetained = await read([staticReadback, rollbackReadback]);
+  assert.deepEqual(withRetained.missing, []);
+  assert.equal(withRetained.previewCaptureId, 1);
+  assert.equal(withRetained.rollbackReadbackId, 2);
+  assert.equal(withRetained.path, '/_next/static/chunks/synthetic.js');
+  assert.equal(withRetained.assetSha256, 'a'.repeat(64));
+  assert.equal(withRetained.compiledInputsSha256, p.publicBuildInputsSha256);
+  assert.equal(withRetained.recoveryAcceptance.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
+  assert.equal(withRetained.recoveryAcceptance.rollbackVerified, false);
   assert.deepEqual((await read([{ ...staticReadback, user: { login: 'aqualifestyleclub', id: 1 } }])).missing,
-    ['FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED', 'FULLV2_M60_ROLLBACK_UNVERIFIED']);
+    ['FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED']);
   await assert.rejects(read([{ ...staticReadback, updated_at: at(40) }]), /FULLV2_CUSTODIAN_WITNESS_UNVERIFIED/);
   await assert.rejects(read([staticReadback, { ...staticReadback, id: 3 }]), /FULLV2_CUSTODIAN_WITNESS_AMBIGUOUS/);
   await assert.rejects(read([{ ...staticReadback, body: staticReadback.body.replace(p.publicBuildInputsSha256, 'f'.repeat(64)) }]),
     /FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED/);
+});
+
+test('the scoped native-recovery acceptance replaces only the absent retained-pair readback', () => {
+  const acceptance = m60NativeRecoveryAcceptance();
+  assert.equal(acceptance.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
+  assert.equal(acceptance.rollbackVerified, false);
+  assert.deepEqual(acceptance.acceptedLimitations, {
+    exactBuildRetention: 'NOT_VERIFIED', cachedArtifactEligibility: 'NOT_VERIFIED',
+    rebuildReproducibility: 'UNKNOWN', recoveryTime: 'UNKNOWN'
+  });
+  assert.equal(acceptance.authority.businessDecisionStatus, 'CONFIRMED');
+  const f = fixture();
+  delete f.evidence.rollback;
+  delete f.simulated.rollback;
+  delete f.simulated.afterStageRollback;
+  assert.equal(admitHeldM60FullV2(f.evidence, now), undefined);
+  assert.deepEqual(run(f), { status: 'REHEARSED', deploymentAuthorized: false });
+  assert.equal(f.calls.length, 4);
+  const g = fixture();
+  delete g.evidence.rollback;
+  delete g.simulated.rollback;
+  delete g.simulated.afterStageRollback;
+  assert.throws(() => admitHeldM60FullV2(g.evidence, now, { ...acceptance, rollbackVerified: true }),
+    /FULLV2_M60_RECOVERY_AUTHORITY_UNVERIFIED/);
+  assert.deepEqual(g.calls, []);
 });
 
 test('the prebuilt receipt binds one protected Preview without substituting it for the staged production build', async () => {
@@ -185,7 +217,8 @@ test('the prebuilt receipt binds one protected Preview without substituting it f
   const foreign = await read(receipt, { user: { login: 'someone-else', id: 1 } });
   assert.equal(foreign.prebuiltPreview, undefined);
   const resolved = await read(receipt);
-  assert.deepEqual(resolved.missing, ['FULLV2_M60_ROLLBACK_UNVERIFIED']);
+  assert.deepEqual(resolved.missing, []);
+  assert.equal(resolved.recoveryAcceptance.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
   const f = fixture();
   const deployment = { id: deploymentId, url: deploymentHost, projectId: p.projectId, ownerId: p.teamId, target: null,
     public: false, readyState: 'READY', meta: { aquaSourceSha: fullV2Source, aquaPrebuiltManifestSha256: manifestSha256 } };
