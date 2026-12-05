@@ -159,3 +159,44 @@ test('protected preflight accepts only independent, unedited and exact provider 
   await assert.rejects(read([{ ...staticReadback, body: staticReadback.body.replace(p.publicBuildInputsSha256, 'f'.repeat(64)) }]),
     /FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED/);
 });
+
+test('the prebuilt receipt binds one protected Preview without substituting it for the staged production build', async () => {
+  const manifestSha256 = '2ab73ef259b6ee6bbf3414b235afae3bab3aa641ccd56e0075a6014b2bc5e730';
+  const deploymentId = 'dpl_AvmR1ugdtadDsDmwoV5CnwkPurNx', deploymentHost = 'aqua-lifestyle-gy2okof4j-aqua-lifestyle-club.vercel.app';
+  const receipt = { contract: 'aqua.vercel-prebuilt-preview-receipt-v1', version: 1, sourceSha: fullV2Source,
+    observedAt: at(25), deploymentId, deploymentHost, project: p.projectId, teamId: p.teamId, productionId: p.productionId,
+    target: 'preview', status: 'READY', sourceTree: '5e6acdaa967595d6803e3abc9a2548266ebdd2c9',
+    frontendSourceManifestSha256: p.manifestSha256, manifestSha256,
+    outputSha256: '5ede484ec4edb39cbda68e1cf7dc175bb9e385708ff2cd4180210e2fafa50eed',
+    uploadSha256: '8d53f480279771831b2a226b4d1e8bf9ef41d5799a640efb2393370919eff2d7',
+    compiledInputsSha256: p.publicBuildInputsSha256, compiledAssets: [{ path: '/_next/static/chunks/2m5hsb_21t5-_.js',
+      sha256: '5ff5d02c83f28d2670067e39042401674f127029eeee226d80214a2cf826f199', bytes: 21705 }],
+    requestSha256: '1fad24a64878b2a1c16764e533bea2b312ce9645cfc0901946b686bb49847d0d',
+    transportSha256: 'ee4735e0e0b5bc2d49165a3b11afb9ea5d04e0401ff559f5922a2d54c4a1d5b8',
+    submittedFiles: 1674, acknowledgedUploads: 1255,
+    configurationEvidence: 'sealed-prebuilt-compiled-literals-bound-to-authenticated-create' };
+  const row = { id: 3, issue_url: 'https://api.github.com/repos/aqua-lifestyle/aqua-deployment/issues/96',
+    user: { login: 'aqualifestyleclub', id: 307076734 }, created_at: at(35), updated_at: at(35) };
+  const read = (value, extra) => readHeldM60ProviderWitnesses(async () => [{ ...row, ...extra, body: JSON.stringify(value) }], now);
+  for (const drift of [{ uploadSha256: 'c'.repeat(64) }, { submittedFiles: 1673 }, { compiledInputsSha256: 'd'.repeat(64) },
+    { deploymentId: p.previewId }, { productionId: deploymentId }, { target: 'production' }, { acknowledgedUploads: 1254 },
+    { transportSha256: 'e'.repeat(64) }])
+    await assert.rejects(read({ ...receipt, ...drift }), /FULLV2_PREBUILT_PREVIEW_RECEIPT_UNVERIFIED/);
+  const foreign = await read(receipt, { user: { login: 'someone-else', id: 1 } });
+  assert.equal(foreign.prebuiltPreview, undefined);
+  const resolved = await read(receipt);
+  assert.deepEqual(resolved.missing, ['FULLV2_M60_ROLLBACK_UNVERIFIED']);
+  const f = fixture();
+  const deployment = { id: deploymentId, url: deploymentHost, projectId: p.projectId, ownerId: p.teamId, target: null,
+    public: false, readyState: 'READY', meta: { aquaSourceSha: fullV2Source, aquaPrebuiltManifestSha256: manifestSha256 } };
+  f.evidence.preview = f.simulated.preview = { deployment, prebuiltPreview: resolved.prebuiltPreview };
+  assert.deepEqual(run(f), { status: 'REHEARSED', deploymentAuthorized: false });
+  f.simulated.stagedFrontend.deployment.id = deploymentId;
+  f.calls.length = 0;
+  assert.throws(() => run(f), /FULLV2_VERCEL_STAGE_UNVERIFIED/);
+  assert.ok(f.calls.every(x => x.operation !== 'vercel-promote'));
+  f.evidence.preview = { ...f.evidence.preview, prebuiltPreview: { ...resolved.prebuiltPreview } };
+  f.calls.length = 0;
+  assert.throws(() => run(f), /FULLV2_PREBUILT_PREVIEW_PROVENANCE_UNVERIFIED/);
+  assert.deepEqual(f.calls, []);
+});

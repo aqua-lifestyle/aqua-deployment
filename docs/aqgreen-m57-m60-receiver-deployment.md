@@ -205,6 +205,15 @@ its assembly, the M60 database, and the existing Vercel rollback target via
 the `render` and `web` evidence fields. A dashboard link alone is not retention
 evidence. This path does not admit an exact-source rebuild as a substitute.
 
+For the one owner-approved sealed prebuilt output, the same independent
+custodian may instead post an unedited `aqua.vercel-prebuilt-preview-receipt-v1`
+receipt after verifying the complete sealed upload inventory, authenticated
+upload/create transcript and provider READY readback. The verifier pins the
+manifest, compiled input and asset hashes, exact project, team, unchanged
+production baseline and receipt-bound Preview ID/host. Admission also matches
+the authenticated deployment readback against that receipt. This evidence
+does not substitute for verification of the distinct staged production build.
+
 The rehearsal checks these operations in order:
 
 1. Admit the current `M57-M60` receiver, M60, receipt-only readiness, exact held
