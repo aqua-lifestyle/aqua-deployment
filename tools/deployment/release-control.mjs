@@ -11,7 +11,7 @@ import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protect
 import { fullV2BuildJob, fullV2Mode, FullV2Denied, deployFullV2, fullV2RuntimeAudit, validateFullV2Purpose, verifyFullV2Admission, verifyFullV2RunAuthority } from './fullv2-release.mjs';
 import { fullV2Backend, fullV2Source } from './m60-fullv2-preflight.mjs';
 import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
-import { readFullV2HistoryCheckpoint } from './fullv2-execution-evidence.mjs';
+import { fullV2AliasStop, readFullV2AliasStop, readFullV2HistoryCheckpoint } from './fullv2-execution-evidence.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, receiverAbsentKey, validateReceiverBuild,
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
@@ -811,18 +811,58 @@ export function clients(env, fetcher = fetch, reportGitHubRead = row => console.
       alias: async () => {
         requireThat(fullV2Enabled, 'FULLV2_CLIENT_MODE_MISMATCH');
         const path = `/v9/projects/${m60Handoff.projectId}`;
-        const get = route => request('https://api.vercel.com', env.VERCEL_TOKEN, `${route}?teamId=${m60Handoff.teamId}`);
-        const [project, deployed, mapping, domain] = await Promise.all([get(path),
+        const get = route => request('https://api.vercel.com', env.VERCEL_TOKEN,
+          `${route}${route.includes('?') ? '&' : '?'}teamId=${m60Handoff.teamId}`);
+        const [project, deployed, mapping, domain, canonical, rolling] = await Promise.all([get(path),
           get(`/v13/deployments/${m60Handoff.productionId}`), get(`/v2/deployments/${m60Handoff.productionId}/aliases`),
-          get(`${path}/domains/${m60Handoff.productionHost}`)]);
+          get(`${path}/domains/${m60Handoff.productionHost}`), get(`/v4/aliases/${m60Handoff.productionHost}`),
+          get(`/v1/projects/${m60Handoff.projectId}/rolling-release`)]);
         const rows = mapping?.aliases?.filter(row => row.alias === m60Handoff.productionHost && !row.redirect);
+        const aliasJobSettled = row => !Object.hasOwn(row, 'lastAliasRequest') || row.lastAliasRequest?.jobStatus === 'succeeded';
         requireThat(deployed?.id === m60Handoff.productionId && deployed.projectId === m60Handoff.projectId &&
-          deployed.readyState === 'READY' && deployed.target === 'production' && !deployed.aliasError &&
+          deployed.ownerId === m60Handoff.teamId && deployed.readyState === 'READY' && deployed.readySubstate === 'PROMOTED' &&
+          deployed.target === 'production' && deployed.aliasAssigned === true && deployed.aliasError === null && aliasJobSettled(deployed) &&
           domain?.name === m60Handoff.productionHost && domain.projectId === m60Handoff.projectId && domain.verified === true &&
+          canonical?.alias === m60Handoff.productionHost && canonical.projectId === m60Handoff.projectId &&
+          canonical.deploymentId === deployed.id && canonical.redirect === null && rolling?.rollingRelease === null &&
           rows?.length === 1 && (rows[0].deploymentId === undefined || rows[0].deploymentId === deployed.id), 'FULLV2_VERCEL_ALIAS_DRIFT');
-        return { projectId: project?.id, teamId: project?.accountId, productionId: project?.targets?.production?.id,
-          canonicalAlias: { alias: rows[0].alias, deploymentId: deployed.id },
-          aliasJobInProgress: deployed.lastAliasRequest?.jobStatus !== 'succeeded' };
+
+        // A previously promoted incumbent can remain PROMOTED while another
+        // production deployment is queued or rolling. Check complete inventory.
+        const seen = new Set(), cursors = new Set();
+        let cursor;
+        for (let page = 0; page < 20; page++) {
+          const result = await get(`/v6/deployments?projectId=${m60Handoff.projectId}&target=production&limit=100` +
+            (cursor ? `&until=${cursor}` : ''));
+          const { deployments, pagination } = result ?? {};
+          requireThat(Array.isArray(deployments) && deployments.length <= 100 &&
+            pagination?.count === deployments.length && (!cursor || deployments.length > 0), 'FULLV2_VERCEL_ALIAS_DRIFT');
+          for (const row of deployments) {
+            requireThat(/^dpl_[A-Za-z0-9]+$/.test(row?.uid ?? '') && !seen.has(row.uid) &&
+              row.projectId === m60Handoff.projectId && row.ownerId === m60Handoff.teamId && row.target === 'production' &&
+              Number.isSafeInteger(row.created) && row.created > 0 && aliasJobSettled(row) &&
+              (row.state === undefined || row.state === row.readyState) &&
+              (row.readyState === 'READY' && row.readySubstate === 'PROMOTED' ?
+                (row.uid === deployed.id ? row.created === deployed.createdAt : row.created < deployed.createdAt) :
+                ['ERROR', 'CANCELED'].includes(row.readyState) && row.readySubstate !== 'ROLLING' && row.uid !== deployed.id),
+            'FULLV2_VERCEL_ALIAS_DRIFT');
+            seen.add(row.uid);
+          }
+          if (pagination.next === null) {
+            requireThat(seen.has(deployed.id), 'FULLV2_VERCEL_ALIAS_DRIFT');
+            const [rollingAfter, canonicalAfter] = await Promise.all([get(`/v1/projects/${m60Handoff.projectId}/rolling-release`),
+              get(`/v4/aliases/${m60Handoff.productionHost}`)]);
+            requireThat(rollingAfter?.rollingRelease === null && canonicalAfter?.alias === canonical.alias &&
+              canonicalAfter.deploymentId === canonical.deploymentId && canonicalAfter.projectId === canonical.projectId &&
+              canonicalAfter.redirect === null, 'FULLV2_VERCEL_ALIAS_DRIFT');
+            return { projectId: project?.id, teamId: project?.accountId, productionId: project?.targets?.production?.id,
+              canonicalAlias: { alias: canonical.alias, deploymentId: canonical.deploymentId }, aliasJobInProgress: false };
+          }
+          cursor = pagination.next;
+          requireThat(Number.isSafeInteger(cursor) && cursor > 0 && !cursors.has(cursor), 'FULLV2_VERCEL_ALIAS_DRIFT');
+          cursors.add(cursor);
+        }
+        throw new ReleaseFailure('FULLV2_VERCEL_ALIAS_DRIFT');
       }
     }),
     // Receiver controller uses these status-preserving methods to write and
@@ -1318,6 +1358,13 @@ export async function evidencePlan(api, candidate, policy) {
       // Qualification-only success is already authenticated above. Preserve it
       // as a successful check with no deployment, not as a failed run/predecessor.
       if (past?.conclusion === 'success' && production.conclusion === 'skipped') continue;
+      if (candidate.fullV2Deployment === fullV2Mode && String(run.id) === fullV2AliasStop.runId) {
+        const descriptor = await auditArtifact(api, run, attempt);
+        await validateExecutorApproval(api, { executorSha: run.head_sha, policySha256: candidate.policySha256,
+          fullV2Deployment: fullV2Mode }, policy);
+        priorFailedRuns.push(await readFullV2AliasStop(api, candidate, past, attempt, production, descriptor));
+        continue;
+      }
       if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverConfigFailureRunId) {
         const approvedPr = await validateExecutorApproval(api, candidate, policy);
         historicalReconciliations.push(await reconcileReceiverConfiguration(api, candidate, run, attempt, production, approvedPr));

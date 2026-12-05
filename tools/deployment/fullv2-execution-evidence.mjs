@@ -1,5 +1,5 @@
 import { GitHubEvidenceDenied, objectDigest, readGitHubArtifact, readGitHubArtifactFiles, sha256, validateArtifact } from './github-evidence.mjs';
-import { m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
+import { fullV2Source, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { m60Handoff } from './m60-fullv2-handoff.mjs';
 import { receiverReleaseMode, receiverSourceSha } from './receiver-release.mjs';
 
@@ -13,6 +13,57 @@ const history = Object.freeze({
   failureCode: 'RECEIVER_HEALTH_FAILED'
 });
 const check = (ok, code) => { if (!ok) throw new GitHubEvidenceDenied(code); };
+
+export const fullV2AliasStop = Object.freeze({ runId: '47575947667', attempt: 1, runNumber: 107,
+  executorSha: 'c08043160addb89e2bc55fc315d27cabeece96a8', productionJobId: 145849970469, artifactId: '15955783448',
+  archiveDigest: 'sha256:baad53d8b7d31a9af4b9e2728bd73b81e22e54b191dfcf44072877b217c41822',
+  auditSha256: '11b0bfa55a22a99eca60f74cef482a5cca87d3e8fe3b52a1c661b5cc7d2ce49c',
+  terminalFailureCode: 'FULLV2_VERCEL_ALIAS_DRIFT' });
+
+// Exact, independently reviewed pre-write reconciliation. The producer's first
+// alias check precedes the SQL gate and both write-ahead intents. A one-row
+// failure is accepted only for this immutable attempt, never by a general rule.
+export function validateFullV2AliasStop(candidate, run, attempt, job, descriptor, artifact, bytes) {
+  const p = fullV2AliasStop;
+  const custodian = actor => actor?.id === 307076734 && actor.login === 'aqualifestyleclub';
+  check(candidate?.fullV2Deployment === 'aqgreen-fullv2-v1' && candidate.sha === fullV2Source &&
+    run?.id === Number(p.runId) && run.run_number === p.runNumber && run.run_attempt === p.attempt && attempt === p.attempt &&
+    run.head_sha === p.executorSha && run.status === 'completed' && run.conclusion === 'failure' &&
+    run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.path === '.github/workflows/deploy.yml' &&
+    run.repository?.full_name === executor && run.head_repository?.full_name === executor &&
+    custodian(run.actor) && custodian(run.triggering_actor), 'FULLV2_ALIAS_STOP_EXECUTION_DRIFT');
+  const failed = job?.steps?.filter(step => step.conclusion === 'failure');
+  check(job?.id === p.productionJobId && job.run_id === run.id && job.run_attempt === attempt && job.status === 'completed' &&
+    job.name === 'Unattended recovery release' && job.conclusion === 'failure' && failed?.length === 1 &&
+    failed[0].name === 'Revalidate policy, provenance, providers and recovery before automatic deployment', 'FULLV2_ALIAS_STOP_JOB_DRIFT');
+  check(descriptor?.runId === p.runId && descriptor.runAttempt === p.attempt && descriptor.sha === p.executorSha &&
+    descriptor.artifactId === p.artifactId && artifact?.id === p.artifactId && artifact.digest === p.archiveDigest &&
+    Buffer.isBuffer(bytes) && sha256(bytes) === p.auditSha256, 'FULLV2_ALIAS_STOP_AUDIT_DRIFT');
+  const row = JSON.parse(bytes);
+  check(row.phase === 'failed' && row.code === p.terminalFailureCode && row.releaseRunId === p.runId &&
+    row.releaseRunAttempt === p.attempt && row.executorSha === p.executorSha && row.sha === candidate.sha &&
+    row.ciRunId === '47223512921' && row.ciRunAttempt === 2 && row.policySha256 === candidate.policySha256 &&
+    row.qualificationOnly === false && row.fullV2Deployment === candidate.fullV2Deployment &&
+    ['repository', 'executorRepository', 'renderServiceId', 'vercelProjectId', 'vercelTeamId', 'environment', 'profile']
+      .every(key => row[key] === candidate[key]) && !row.renderDeployId && !row.vercelDeployId, 'FULLV2_ALIAS_STOP_AUDIT_DRIFT');
+  return Object.freeze({ ...p, outcome: 'FAILED_PRE_WRITE_STOP', originalConclusion: 'failure',
+    providerWriteInitiated: false, successfulPredecessor: false, continuationAuthorized: false,
+    // Redacted authenticated provider readbacks on 2026-12-05 corroborate the
+    // stop; they are historical observations and do not satisfy live gates.
+    providerReadback: { observedOn: '2026-12-05', canonicalHost: 'www.aqualifestyleclub.co.za',
+      canonicalAliasDeploymentId: 'dpl_7Wu6TQsJNWQkG3HF11TKinwEff9G', productionTargetId: 'dpl_7Wu6TQsJNWQkG3HF11TKinwEff9G',
+      canonicalAliasUpdatedAt: '2026-11-25T19:44:41.332Z', deploymentState: 'READY/PROMOTED', activeRollingRelease: false,
+      liveRenderDeployId: 'dep-dc8e6vk9v7es738tjs4g', liveRenderSource: 'a52af868e11e46e32fda4df5936e9f76682a1625', pendingRenderDeploys: 0 } });
+}
+
+export async function readFullV2AliasStop(api, candidate, run, attempt, job, descriptor) {
+  const p = fullV2AliasStop;
+  const artifact = validateArtifact(await api.executor(`/actions/artifacts/${p.artifactId}`), p.runId, p.executorSha,
+    `production-release-audit-${p.runId}-1`, 1423239668);
+  check(artifact.id === p.artifactId && artifact.digest === p.archiveDigest, 'FULLV2_ALIAS_STOP_AUDIT_DRIFT');
+  const bytes = await readGitHubArtifact(api, 'executor', artifact, 'release-report.jsonl');
+  return validateFullV2AliasStop(candidate, run, attempt, job, descriptor, artifact, bytes);
+}
 
 // Authenticate a past write and its original failure. Current liveness and M60
 // have to be checked independently; this fact is never a verified predecessor.

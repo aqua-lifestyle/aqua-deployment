@@ -269,6 +269,14 @@ is skipped. The receipt binds the qualification-only purpose and cannot be used
 for a release. Live SQL and provider pre/post checks remain part of a separately
 authorized release.
 
+The production alias guard requires the pinned canonical alias and project
+production target to agree, `READY` / `PROMOTED`, no active rolling release,
+and a complete production deployment inventory with no conflicting or pending
+rollout. `lastAliasRequest` is optional historical metadata; a reported
+unsettled job still denies. GitHub admission recognizes only the authenticated
+`47575947667/1` alias-guard failure and audit `15955783448` as a failed pre-write
+stop. This record neither substitutes for live readback nor authorizes retry.
+
 1. Build the exact source's `runtime` image without provider credentials and
    verify the approved Web Host DLL hash. GitHub-only admission authenticates the
    required CI report, the scoped M60 and recovery evidence, and the original

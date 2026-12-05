@@ -7,7 +7,7 @@ import { clients, deploy, deploymentHistory, freezeCandidate, releaseKey, standi
   validateDispatchInputs, validateRender, waitFor } from './release-control.mjs';
 import { createGitHubAdmission, validateGitHubAdmission } from './github-evidence.mjs';
 import { fullV2Mode, deployFullV2, validateFullV2Build, verifyFullV2RunAuthority } from './fullv2-release.mjs';
-import { readFullV2HistoryCheckpoint, readFullV2ReceiverFailure } from './fullv2-execution-evidence.mjs';
+import { fullV2AliasStop, readFullV2HistoryCheckpoint, readFullV2ReceiverFailure, validateFullV2AliasStop } from './fullv2-execution-evidence.mjs';
 import { fullV2Source, fullV2Backend, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
 import { receiverSourceSha, receiverAssemblySha256 } from './receiver-release.mjs';
@@ -69,12 +69,29 @@ function rehearsal(fault, build = buildIdentity) {
       return !drift && value == null ? new Response(null, { status: 404 }) : Response.json({ key, value: drift ? 'true' : value });
     }
     if (u.origin === 'https://api.vercel.com') {
+      if (path.startsWith('/v4/aliases/')) return Response.json({ alias: productionHost, projectId,
+        deploymentId: fault === 'wrong canonical alias' ? 'dpl_foreign' : productionId, redirect: null });
+      if (path.endsWith('/rolling-release')) return Response.json(fault === 'missing rolling evidence' ? {} :
+        { rollingRelease: fault === 'active rolling release' ? { state: 'ACTIVE' } : null });
+      if (path === '/v6/deployments') {
+        const incumbent = { uid: productionId, projectId, ownerId: teamId, target: 'production', created: 100,
+          readyState: 'READY', readySubstate: 'PROMOTED' };
+        const conflicting = { ...incumbent, uid: 'dpl_foreign', created: 101 };
+        const rows = [incumbent];
+        if (fault === 'conflicting production deployment') rows.unshift(conflicting);
+        if (fault === 'queued production deployment') rows.unshift({ ...conflicting, readyState: 'QUEUED' });
+        if (fault === 'rolling inventory deployment') rows.unshift({ ...conflicting, readySubstate: 'ROLLING' });
+        return Response.json({ deployments: rows, pagination: { count: rows.length,
+          next: fault === 'incomplete inventory' ? 100 : null } });
+      }
       if (path.endsWith('/aliases')) return Response.json({ aliases: [{ alias: productionHost, deploymentId: productionId }] });
       if (path.endsWith(productionHost)) return Response.json({ name: productionHost, projectId, verified: true });
       if (path.endsWith(`/projects/${projectId}`)) return Response.json({ id: projectId, accountId: teamId,
         targets: { production: { id: fault === 'alias drift' && active ? 'dpl_foreign' : productionId } } });
-      if (path.endsWith(productionId)) return Response.json({ id: productionId, projectId, target: 'production',
-        readyState: 'READY', lastAliasRequest: { jobStatus: 'succeeded' } });
+      if (path.endsWith(productionId)) return Response.json({ id: productionId, projectId, ownerId: teamId, target: 'production',
+        readyState: 'READY', readySubstate: fault === 'staged deployment' ? 'STAGED' : 'PROMOTED',
+        aliasAssigned: true, aliasError: null, createdAt: 100,
+        ...(fault === 'pending alias job' ? { lastAliasRequest: { jobStatus: 'pending' } } : {}) });
     }
     assert.fail(`Unexpected route: ${u.origin}${path}`);
   };
@@ -119,7 +136,7 @@ function rehearsal(fault, build = buildIdentity) {
   }) };
 }
 
-test('write-blocked release verifies rollout and SQL continuity without asserting a running checksum', async () => {
+test('write-blocked release accepts a proven stable alias without legacy job metadata and verifies rollout and SQL continuity', async () => {
   const r = rehearsal();
   await r.run();
   assert.deepEqual(r.mutations, [
@@ -141,6 +158,9 @@ test('write-blocked release verifies rollout and SQL continuity without assertin
 
 test('rejected, ambiguous or unverified operations never retry, repair or touch a frontend alias', async () => {
   for (const [fault, writes, code] of [
+    ...['wrong canonical alias', 'missing rolling evidence', 'active rolling release', 'conflicting production deployment',
+      'queued production deployment', 'rolling inventory deployment', 'incomplete inventory', 'staged deployment',
+      'pending alias job'].map(fault => [fault, 0, 'FULLV2_VERCEL_ALIAS_DRIFT']),
     ['not M60', 0, 'FULLV2_SQL_M60_AND_RECEIPT_INTEGRITY_REQUIRED'],
     ['untrusted SQL', 0, 'FULLV2_WITNESS_TIMEOUT'],
     ['missing before SQL', 0, 'FULLV2_WITNESS_TIMEOUT'],
@@ -260,4 +280,36 @@ test('repointing or rerunning the failed receiver execution cannot become an acc
   } };
   await assert.rejects(readFullV2ReceiverFailure(api), /FULLV2_RECEIVER_HISTORY_DRIFT/);
   await assert.rejects(readFullV2HistoryCheckpoint(api, []), /FULLV2_HISTORY_CHECKPOINT_DRIFT/);
+});
+
+test('only the exact authenticated alias-guard failure is recognized as a pre-write stop', () => {
+  const p = fullV2AliasStop;
+  const run = { id: Number(p.runId), run_number: p.runNumber, run_attempt: 1, head_sha: p.executorSha, status: 'completed',
+    conclusion: 'failure', event: 'workflow_dispatch', head_branch: 'main', path: '.github/workflows/deploy.yml',
+    repository: { full_name: executorRepository }, head_repository: { full_name: executorRepository },
+    actor: custodian, triggering_actor: custodian };
+  const job = { id: p.productionJobId, run_id: run.id, run_attempt: 1, status: 'completed',
+    name: 'Unattended recovery release', conclusion: 'failure', steps: [
+      { name: 'Revalidate policy, provenance, providers and recovery before automatic deployment', conclusion: 'failure' }
+    ] };
+  const descriptor = { runId: p.runId, runAttempt: p.attempt, sha: p.executorSha, artifactId: p.artifactId };
+  const artifact = { id: p.artifactId, digest: p.archiveDigest };
+  const bytes = Buffer.from(JSON.stringify({ phase: 'failed', code: p.terminalFailureCode, version: 4,
+    repository: qualified.repository, sha: fullV2Source, ciRunId: '47223512921', ciRunAttempt: 2,
+    releaseRunId: p.runId, releaseRunAttempt: 1, policySha256: qualified.policySha256, environment: qualified.environment,
+    profile: qualified.profile, renderServiceId: serviceId, vercelProjectId: projectId, vercelTeamId: teamId,
+    executorRepository, executorSha: p.executorSha, fullV2Deployment: fullV2Mode, qualificationOnly: false }) + '\n');
+  const validate = (d = {}) => validateFullV2AliasStop(d.candidate ?? qualified, d.run ?? run, d.attempt ?? 1,
+    d.job ?? job, d.descriptor ?? descriptor, d.artifact ?? artifact, d.bytes ?? bytes);
+  const proof = validate();
+  assert.equal(proof.outcome, 'FAILED_PRE_WRITE_STOP');
+  assert.equal(proof.originalConclusion, 'failure');
+  assert.equal(proof.providerWriteInitiated, false);
+  assert.equal(proof.successfulPredecessor, false);
+  assert.equal(proof.continuationAuthorized, false);
+  for (const drift of [{ run: { ...run, id: run.id + 1 } }, { run: { ...run, run_attempt: 2 } }, { attempt: 2 },
+    { candidate: { ...qualified, fullV2Deployment: undefined } }, { job: { ...job, id: 1 } },
+    { artifact: { ...artifact, digest: 'sha256:' + 'a'.repeat(64) } },
+    { bytes: Buffer.concat([Buffer.from('{"phase":"fullv2-selector-requesting"}\n'), bytes]) }])
+    assert.throws(() => validate(drift), /FULLV2_ALIAS_STOP_(?:EXECUTION|JOB|AUDIT)_DRIFT/);
 });
