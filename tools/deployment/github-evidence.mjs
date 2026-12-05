@@ -91,9 +91,9 @@ export function validateArtifact(metadata, runId, sha, name, repositoryId) {
 // unzip streams one bounded file; it never extracts into the executor worktree.
 export async function readGitHubArtifactFiles(api, owner, descriptor, filenames) {
   const allowed = ['report.json', 'release-report.jsonl', 'backend-successor-integrity.json',
-    'admission-receipt.json', 'evidence-plan.json'];
+    'admission-receipt.json', 'evidence-plan.json', 'receiver-build.json'];
   check(['source', 'executor'].includes(owner) && /^[1-9]\d*$/.test(descriptor.id) &&
-    Array.isArray(filenames) && filenames.length > 0 && filenames.length <= 2 &&
+    Array.isArray(filenames) && filenames.length > 0 && filenames.length <= 3 &&
     filenames.every(name => allowed.includes(name)) && new Set(filenames).size === filenames.length,
   'GITHUB_ARTIFACT_INPUT_INVALID');
   const gh = owner === 'source' ? api.gh : api.executor;
@@ -191,7 +191,8 @@ export function createGitHubAdmission(qualified, policy, evidence, now = Date.no
     ...(qualified.backendSuccessor !== undefined ? ['backendSuccessor'] : []),
     ...(qualified.combinedRelease !== undefined ? ['combinedRelease'] : []),
     ...(qualified.exactSchemaQualification !== undefined ? ['exactSchemaQualification'] : []),
-    ...(qualified.receiverDeployment !== undefined ? ['receiverDeployment'] : [])].map(k => [k, qualified[k]]));
+    ...(qualified.receiverDeployment !== undefined ? ['receiverDeployment'] : []),
+    ...(qualified.fullV2Deployment !== undefined ? ['fullV2Deployment'] : [])].map(k => [k, qualified[k]]));
   check(receiptBindings.every(k => binding[k] !== undefined), 'ADMISSION_BINDING_INCOMPLETE');
   const expiry = Math.min(time + policy.authorization.maxAdmissionAgeSeconds * 1000,
     Date.parse(evidence.completedAt) + policy.authorization.maxCiAgeSeconds * 1000);

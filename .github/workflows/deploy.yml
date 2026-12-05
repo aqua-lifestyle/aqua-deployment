@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       release_mode:
-        description: Full release, receiver-only M57-M60, live receiver verification, member/frontend/backend successor, or schema qualification
+        description: Full release, held FullV2 backend, receiver-only M57-M60, or another scoped release
         required: false
         type: choice
         default: full
@@ -30,6 +30,7 @@ on:
           - post-normal-backend-frontend-v1
           - aqgreen-m58-m60-qualification-v1
           - aqgreen-m57-m60-receiver-v1
+          - aqgreen-fullv2-v1
           - aqgreen-verify-live-receiver-v1
       prospective_mode:
         description: None, capture a read-only baseline, or authorize the pinned prospective release
@@ -207,9 +208,9 @@ jobs:
           printf 'Read-only baseline artifact retained. Use this workflow run ID: `%s` and baseline SHA-256: `%s`. Historical release `42601295675` remains incomplete.\n' "$GITHUB_RUN_ID" "$BASELINE_SHA256" >> "$GITHUB_STEP_SUMMARY"
 
   receiver-build:
-    name: Build pinned M57-M60 receiver assembly
+    name: ${{ inputs.release_mode == 'aqgreen-fullv2-v1' && 'Build pinned FullV2 Web Host assembly' || 'Build pinned M57-M60 receiver assembly' }}
     needs: candidate
-    if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1'
+    if: inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && (needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1' || needs.candidate.outputs.release_mode == 'aqgreen-fullv2-v1')
     runs-on: ubuntu-latest
     timeout-minutes: 25
     outputs:
@@ -226,6 +227,7 @@ jobs:
           merge-multiple: true
       # The exact source is built without GitHub evidence or provider credentials.
       - name: Build receiver artifact and hash the published entry assembly
+        if: needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1'
         env:
           SOURCE_SHA: ${{ needs.candidate.outputs.sha }}
           CANDIDATE_DIR: ${{ runner.temp }}/candidate
@@ -242,11 +244,30 @@ jobs:
           docker cp "$container:/out/api/AqualLifeStyle.Web.Host.dll" "$OUTPUT_DIR/AqualLifeStyle.Web.Host.dll"
           digest=$(sha256sum "$OUTPUT_DIR/AqualLifeStyle.Web.Host.dll" | cut -d ' ' -f 1)
           node -e 'const fs=require("node:fs"); fs.writeFileSync(process.env.OUTPUT_DIR+"/receiver-build.json", JSON.stringify({sourceSha:process.env.SOURCE_SHA,artifact:"M57-M60",assemblySha256:process.argv[1]})+"\n", {flag:"wx"})' "$digest"
+      - name: Build FullV2 runtime and verify the Web Host DLL
+        if: needs.candidate.outputs.release_mode == 'aqgreen-fullv2-v1'
+        env:
+          SOURCE_SHA: ${{ needs.candidate.outputs.sha }}
+          CANDIDATE_DIR: ${{ runner.temp }}/candidate
+          OUTPUT_DIR: ${{ runner.temp }}/receiver-build
+        run: |
+          set -euo pipefail
+          mkdir -p "$OUTPUT_DIR" "$RUNNER_TEMP/fullv2-source"
+          tar -xf "$CANDIDATE_DIR/source.tar" -C "$RUNNER_TEMP/fullv2-source"
+          docker build --file "$RUNNER_TEMP/fullv2-source/docker/api/Dockerfile" \
+            --target runtime --build-arg AQUA_API_ARTIFACT=FullV2 \
+            --tag aqua-fullv2:"$GITHUB_RUN_ID" "$RUNNER_TEMP/fullv2-source"
+          container=$(docker create aqua-fullv2:"$GITHUB_RUN_ID")
+          trap 'docker rm -f "$container" >/dev/null 2>&1 || true' EXIT
+          docker cp "$container:/app/AqualLifeStyle.Web.Host.dll" "$OUTPUT_DIR/AqualLifeStyle.Web.Host.dll"
+          digest=$(sha256sum "$OUTPUT_DIR/AqualLifeStyle.Web.Host.dll" | cut -d ' ' -f 1)
+          test "$digest" = 3aca003471e5c746b4f31cb9e2b724c6eaf455d9df83c07b0ed09be16e08fffc
+          node -e 'const fs=require("node:fs"); fs.writeFileSync(process.env.OUTPUT_DIR+"/fullv2-build.json", JSON.stringify({sourceSha:process.env.SOURCE_SHA,artifact:"FullV2",assemblySha256:process.argv[1]})+"\n", {flag:"wx"})' "$digest"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         id: upload
         with:
-          name: receiver-build-${{ needs.candidate.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/receiver-build/receiver-build.json
+          name: ${{ inputs.release_mode == 'aqgreen-fullv2-v1' && 'fullv2-build' || 'receiver-build' }}-${{ needs.candidate.outputs.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/receiver-build/*-build.json
           if-no-files-found: error
           retention-days: 90
 
@@ -257,10 +278,16 @@ jobs:
       always() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' &&
       needs.baseline.result == 'skipped' &&
       needs.candidate.outputs.prospective_mode != 'capture-baseline' &&
-      ((needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1' && needs.receiver-build.result == 'success') ||
-       (needs.candidate.outputs.release_mode != 'aqgreen-m57-m60-receiver-v1' && needs.receiver-build.result == 'skipped'))
+      (((needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1' || needs.candidate.outputs.release_mode == 'aqgreen-fullv2-v1') && needs.receiver-build.result == 'success') ||
+       (needs.candidate.outputs.release_mode != 'aqgreen-m57-m60-receiver-v1' && needs.candidate.outputs.release_mode != 'aqgreen-fullv2-v1' && needs.receiver-build.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+      issues: read
+      pull-requests: read
     outputs:
       artifact-id: ${{ steps.upload.outputs.artifact-id }}
       baseline-artifact-id: ${{ steps.admission.outputs.baseline-artifact-id }}
@@ -280,7 +307,7 @@ jobs:
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
-        if: needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1'
+        if: needs.candidate.outputs.release_mode == 'aqgreen-m57-m60-receiver-v1' || needs.candidate.outputs.release_mode == 'aqgreen-fullv2-v1'
         with:
           artifact-ids: ${{ needs.receiver-build.outputs.artifact-id }}
           path: ${{ runner.temp }}/admission
@@ -300,6 +327,7 @@ jobs:
           CANDIDATE_DIR: ${{ runner.temp }}/candidate
           RELEASE_REPORT: ${{ runner.temp }}/admission-report.jsonl
           RECEIVER_BUILD_FILE: ${{ runner.temp }}/admission/receiver-build.json
+          FULLV2_BUILD_FILE: ${{ runner.temp }}/admission/fullv2-build.json
         run: |
           mkdir -p "${{ runner.temp }}/admission"
           node tools/deployment/release-control.mjs admit
@@ -321,6 +349,7 @@ jobs:
       checks: read
       pull-requests: read
       id-token: write
+      issues: read
     needs: [candidate, admission]
     if: ${{ !cancelled() && inputs.release_mode != 'aqgreen-verify-live-receiver-v1' && needs.candidate.result == 'success' && needs.admission.result == 'success' && needs.candidate.outputs.qualification_only == 'false' && needs.candidate.outputs.prospective_mode != 'capture-baseline' }}
     runs-on: ubuntu-latest
@@ -376,6 +405,7 @@ jobs:
           AQGREEN_EVIDENCE_READ_TOKEN: ${{ secrets.AQGREEN_EVIDENCE_READ_TOKEN }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           AQGREEN_RECEIVER_MODE: ${{ inputs.release_mode == 'aqgreen-m57-m60-receiver-v1' && 'aqgreen-m57-m60-receiver-v1' || '' }}
+          AQGREEN_FULLV2_MODE: ${{ inputs.release_mode == 'aqgreen-fullv2-v1' && 'aqgreen-fullv2-v1' || '' }}
           VERCEL_TOKEN: ${{ inputs.release_mode != 'aqgreen-m57-m60-receiver-v1' && secrets.VERCEL_TOKEN || '' }}
           AQUA_ADMISSION_RECEIPT_FILE: ${{ runner.temp }}/admission/admission-receipt.json
           SOURCE_DIR: ${{ runner.temp }}/source-git
@@ -384,6 +414,7 @@ jobs:
           BASELINE_RECEIPT_FILE: ${{ runner.temp }}/baseline-release/release-report.jsonl
           RESUME_RECEIPT_DIR: ${{ runner.temp }}/prior-release
           RECEIVER_BUILD_FILE: ${{ runner.temp }}/admission/receiver-build.json
+          FULLV2_BUILD_FILE: ${{ runner.temp }}/admission/fullv2-build.json
         run: node tools/deployment/release-control.mjs deploy
       - name: Retain redacted release audit
         if: always()

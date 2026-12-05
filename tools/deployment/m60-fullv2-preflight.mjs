@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { qualify } from './release-control.mjs';
 
 export const fullV2Source = '103d9602fd92894ce805a879a3b8c4ed8f7be33a';
 const approvedHead = '192cfce58ad14dc3bfeb24e66a56f3c14886bae1';
@@ -25,6 +24,7 @@ const check = (ok, code) => { if (!ok) throw Error(code); };
 // All routes are invoked through the caller's GET-only clients. The M60 proof
 // does not turn the failed receiver workflow into a successful release receipt.
 export async function verifyFullV2Inputs(api, runId) {
+  const { qualify } = await import('./release-control.mjs');
   const [ci, commit, pr, reviews, m60, prior] = await Promise.all([
     qualify(api, runId), api.gh(`/git/commits/${fullV2Source}`), api.gh('/pulls/142'),
     api.gh('/pulls/142/reviews?per_page=100'), api.executor(`/issues/comments/${attestationId}`),

@@ -252,6 +252,76 @@ The rehearsal checks these operations in order:
 `REHEARSED` attests only to the simulated sequence. Actual release admission
 requires all independent provider evidence and a protected execution binding.
 
+### Held FullV2 backend operation (`aqgreen-fullv2-v1`)
+
+The backend mode of `deploy.yml` requires an independently exact-head-approved
+executor merge and a **separate, first-attempt owner dispatch** (`aqualifestyleclub`,
+protected `main`). Supply `release_mode=aqgreen-fullv2-v1`,
+`sha=103d9602fd92894ce805a879a3b8c4ed8f7be33a`, the fresh exact application
+`ci_run_id` and `ci_run_attempt`, `qualification_only=false`, and
+`prospective_mode=none`. A local build, this document, and a workflow merge do
+not authorize that dispatch. Refreshing application CI may trigger the ordinary
+automatic dispatcher; account for that before refreshing the source run.
+
+1. Build the exact source's `runtime` image without provider credentials and
+   verify the approved Web Host DLL hash. GitHub-only admission authenticates the
+   required CI report, the scoped M60 and recovery evidence, and the original
+   receiver admission/audit through failed run `47027739582/1`. This checkpoint
+   is not a successful release or a claim about current production.
+2. The protected job checks the exact pinned receiver rollout, sole instance,
+   service selector, held settings, database binding, health, M60 receipt
+   readiness and unchanged frontend alias. It publishes the `fullv2-waiting-before`
+   locator and requires **two independent** current observations. The receiver
+   shell measurement must succeed before the job is allowed to stage anything.
+3. Stage only `AQUA_API_ARTIFACT=FullV2` via Render's single-key `PUT`. Recheck
+   the selector and incumbent, then `POST /v1/services/{serviceId}/deploys` with
+   the exact FullV2 commit. Retain the acknowledgement and wait for that deploy
+   to be uniquely live and newest, with the old receiver drained. Any missing,
+   ambiguous or failed provider acknowledgement stops for readback; do not rerun
+   this workflow or undo the selector automatically.
+4. Recheck held settings, protected runtime readiness, health and the unchanged
+   frontend alias. The `fullv2-waiting-after` locator requests the independent
+   SQL evidence and exact-instance mapped Web Host checksum for the new deploy.
+   The last readback must still match the verified instance. Only then is
+   `fullv2-backend-verified` recorded. This mode cannot promote a frontend; the
+   successful receipt still has `frontendPromotionAuthorized=false`.
+
+#### Observations (separate actors; no raw database or credential data)
+
+While the production step is running, use the exact locator emitted in the live
+workflow log. Post an unedited JSON comment to executor issue #96 for each
+observation. The common fields are `releaseRunId` (string), `releaseRunAttempt`
+(`1`), `executorSha`, `phase` (`before` or `after`), `deployId`, `instanceId`,
+`serviceId`, `sourceSha`, `readinessSha256` copied from the locator, and
+`observedAt` (UTC observation timestamp). The job brackets the measurement with
+authenticated Render reads; it rejects instance drift, late evidence, and
+duplicates. Each phase waits at most eight minutes; publish the shell result
+within the two-minute bracket, and take and publish the SQL snapshot near the
+deployment boundary. Do not edit or reuse a comment from a different run.
+
+- **Render operator (`Xolani-M`):** use only an already-authorized [Render
+  Dashboard Shell](https://render.com/docs/ssh#shell-access) on the exact live
+  instance in the locator. Run `tools/deployment/observe-running-web-host.sh`
+  read-only. It checks PID 1, the mapped DLL device and inode, hashes the open
+  file, and checks the same file and process identity again. Confirm its service,
+  instance and revision match the locator. Use contract
+  `aqua.fullv2-shell-observation-v1`, `measurement` equal to
+  `RENDER_DASHBOARD_SHELL_MAPPED_WEB_HOST`, and the observed
+  `webHostAssemblySha256`. The deploy ID comes from the authenticated provider
+  bracket, not from a shell environment variable. A local image, ephemeral
+  shell, or one-off job is not a substitute.
+- **Independent SQL custodian (`aqualifestyleclub`):** use contract
+  `aqua.fullv2-sql-observation-v1`. Use the existing read-only SQL observation
+  method to report `databaseId`, `catalogSha256`, `migrationCount` (`60`),
+  `readOnlyTransaction` and `receiptIntegrityVerified` (both `true`), and
+  `receiptsSha256`, `heldInboxSha256`, `paymentsSha256`, `cutoverSha256`. For
+  `after`, also include the locator's `beforeObservationSha256`,
+  `existingReceiptRowsUnchanged` and `existingHeldInboxRowsUnchanged` (both
+  `true`), `interveningActivity` equal to `VERIFIED_HELD_RECEIPT_APPEND_ONLY`,
+  and `interveningActivitySha256` (digest of the redacted reconciliation, which
+  may record no activity). Compare the baseline rows and explain any legitimate
+  held-receipt appends; payment and cutover digests must remain unchanged.
+
 ## Post-receiver M58-M60 one-off job
 
 The receiver controller remains migration- and job-free. The M58-M60 step is a

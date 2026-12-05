@@ -560,11 +560,11 @@ test('workflow pins the receiver source mode to the isolated build and render-on
   const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
   const admission = workflow.split('  admission:')[1].split('  production:')[0];
   assert.match(workflow, /- aqgreen-m57-m60-receiver-v1/);
-  assert.match(workflow, /name: Build pinned M57-M60 receiver assembly/);
+  assert.match(workflow, /name: \$\{\{ inputs\.release_mode == 'aqgreen-fullv2-v1' && 'Build pinned FullV2 Web Host assembly' \|\| 'Build pinned M57-M60 receiver assembly' \}\}/);
   assert.match(workflow, /--file "\$RUNNER_TEMP\/receiver-source\/docker\/api\/Dockerfile"/);
   assert.match(workflow, /--build-arg AQUA_API_ARTIFACT=M57-M60/);
   assert.match(workflow, /docker cp "\$container:\/out\/api\/AqualLifeStyle\.Web\.Host\.dll"/);
-  assert.match(workflow, /receiver-build-\$\{\{ needs\.candidate\.outputs\.sha \}\}/);
+  assert.match(workflow, /\|\| 'receiver-build' \}\}-\$\{\{ needs\.candidate\.outputs\.sha \}\}/);
   assert.match(workflow, /needs\.receiver-build\.result == 'success'/);
   assert.match(workflow, /needs: \[candidate, admission\]/);
   assert.match(admission, /RECEIVER_BUILD_FILE: \$\{\{ runner\.temp \}\}\/admission\/receiver-build\.json/);
