@@ -51,12 +51,14 @@ export async function verifyFullV2Inputs(api, runId) {
     receiverWorkflow: { runId: prior.id, attempt: 1, conclusion: 'failure' }, backend: fullV2Backend, frontendSource };
 }
 
-export function fullV2PreflightRecord(inputs, receiver) {
+export function fullV2PreflightRecord(inputs, receiver, providerWitnesses) {
   check(receiver?.renderDeployId === m60ReceiverDeployId && receiver.readiness?.appliedMigrationCount === 60,
     'FULLV2_LIVE_M60_RECEIVER_REQUIRED');
+  const missing = ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE'];
+  if (providerWitnesses?.prebuiltPreview) missing.splice(missing.indexOf('VERCEL_CANDIDATE_PROVENANCE'), 1);
   return {
     contract: 'aqua.m60-fullv2-preflight', version: 1, ...inputs, receiver,
     status: 'BLOCKED', providerWrites: false, deploymentAuthorized: false, frontendPromotionAuthorized: false,
-    missing: ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'FULLV2_RUNNING_WEB_HOST_DIGEST', 'VERCEL_CANDIDATE_PROVENANCE']
+    missing
   };
 }

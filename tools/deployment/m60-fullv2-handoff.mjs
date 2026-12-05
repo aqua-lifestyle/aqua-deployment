@@ -24,6 +24,19 @@ const time = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\
 const same = (a, b) => Boolean(a && b && objectDigest(a) === objectDigest(b));
 const check = (ok, code) => { if (!ok) throw Error(code); };
 const receiptIssue = 'https://api.github.com/repos/aqua-lifestyle/aqua-deployment/issues/96';
+const prebuiltWitnesses = new WeakSet();
+const sealedPreview = Object.freeze({
+  deploymentId: 'dpl_AvmR1ugdtadDsDmwoV5CnwkPurNx',
+  deploymentHost: 'aqua-lifestyle-gy2okof4j-aqua-lifestyle-club.vercel.app',
+  manifestSha256: '2ab73ef259b6ee6bbf3414b235afae3bab3aa641ccd56e0075a6014b2bc5e730',
+  outputSha256: '5ede484ec4edb39cbda68e1cf7dc175bb9e385708ff2cd4180210e2fafa50eed',
+  uploadSha256: '8d53f480279771831b2a226b4d1e8bf9ef41d5799a640efb2393370919eff2d7',
+  sourceTree: '5e6acdaa967595d6803e3abc9a2548266ebdd2c9',
+  requestSha256: '1fad24a64878b2a1c16764e533bea2b312ce9645cfc0901946b686bb49847d0d',
+  transportSha256: 'ee4735e0e0b5bc2d49165a3b11afb9ea5d04e0401ff559f5922a2d54c4a1d5b8',
+  compiledAssets: Object.freeze([Object.freeze({ path: '/_next/static/chunks/2m5hsb_21t5-_.js',
+    sha256: '5ff5d02c83f28d2670067e39042401674f127029eeee226d80214a2cf826f199', bytes: 21705 })])
+});
 
 // The provider clients cannot disclose either the protected static body or the
 // rollback snapshot. Use separate readbacks from the existing custodian, not a
@@ -48,10 +61,11 @@ export async function readHeldM60ProviderWitnesses(executor, now = Date.now()) {
     return { id: row.id, value };
   }
   const compiled = select('aqua.m60-fullv2-preview-static-capture');
+  const prebuilt = select('aqua.vercel-prebuilt-preview-receipt-v1');
   const rollback = select('aqua.m60-fullv2-retained-rollback-readback');
   const missing = [];
-  if (!compiled) missing.push('FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED');
-  else {
+  if (!compiled && !prebuilt) missing.push('FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED');
+  if (compiled) {
     const v = compiled.value;
     check(v.deploymentId === m60Handoff.previewId && v.origin === `https://${m60Handoff.previewHost}` && v.httpStatus === 200 &&
       /^\/_next\/static\/(?:immutable\/)?chunks\/[A-Za-z0-9_.-]+\.js$/.test(v.path) && hash(v.assetSha256) &&
@@ -59,9 +73,30 @@ export async function readHeldM60ProviderWitnesses(executor, now = Date.now()) {
       'FULLV2_PREVIEW_COMPILED_INPUTS_UNVERIFIED');
     compiled.observation = { assetSha256: v.assetSha256, path: v.path, compiledInputsSha256: m60Handoff.publicBuildInputsSha256 };
   }
+  let authenticated;
+  if (prebuilt) {
+    const r = prebuilt.value;
+    check(r.deploymentId === sealedPreview.deploymentId && r.deploymentHost === sealedPreview.deploymentHost &&
+      r.project === m60Handoff.projectId && r.teamId === m60Handoff.teamId && r.productionId === m60Handoff.productionId &&
+      r.target === 'preview' && r.status === 'READY' && r.sourceTree === sealedPreview.sourceTree &&
+      r.frontendSourceManifestSha256 === m60Handoff.manifestSha256 && r.manifestSha256 === sealedPreview.manifestSha256 &&
+      r.outputSha256 === sealedPreview.outputSha256 && r.uploadSha256 === sealedPreview.uploadSha256 &&
+      r.compiledInputsSha256 === m60Handoff.publicBuildInputsSha256 && same(r.compiledAssets, sealedPreview.compiledAssets) &&
+      r.requestSha256 === sealedPreview.requestSha256 && r.transportSha256 === sealedPreview.transportSha256 &&
+      r.submittedFiles === 1674 && r.acknowledgedUploads === 1255 &&
+      r.configurationEvidence === 'sealed-prebuilt-compiled-literals-bound-to-authenticated-create',
+    'FULLV2_PREBUILT_PREVIEW_RECEIPT_UNVERIFIED');
+    // The authenticated custodian must have verified the raw transcript and
+    // provider response independently before posting the exact receipt.
+    authenticated = Object.freeze({ receiptId: prebuilt.id, deploymentId: r.deploymentId, deploymentHost: r.deploymentHost,
+      observedAt: r.observedAt, manifestSha256: r.manifestSha256, proofSha256: objectDigest(r),
+      compiledInputsSha256: r.compiledInputsSha256 });
+    prebuiltWitnesses.add(authenticated);
+  }
   if (!rollback) missing.push('FULLV2_M60_ROLLBACK_UNVERIFIED');
   else recovery(rollback.value, exactBaselineConfiguration, now);
   return { missing, ...(compiled ? { previewCaptureId: compiled.id, ...compiled.observation } : {}),
+    ...(authenticated ? { prebuiltPreview: authenticated } : {}),
     ...(rollback ? { rollbackReadbackId: rollback.id } : {}) };
 }
 
@@ -118,7 +153,18 @@ function recovery(value, baseline, now) {
 }
 
 function preview(input, now) {
-  const { deployment, sourceReceipt, compiled } = input ?? {};
+  const { deployment, sourceReceipt, compiled, prebuiltPreview } = input ?? {};
+  if (prebuiltPreview !== undefined) {
+    check(prebuiltWitnesses.has(prebuiltPreview) && time(prebuiltPreview.observedAt) <= now &&
+      now - time(prebuiltPreview.observedAt) <= 86_400_000 && deployment?.id === prebuiltPreview.deploymentId &&
+      deployment.url === prebuiltPreview.deploymentHost && deployment.projectId === m60Handoff.projectId &&
+      deployment.ownerId === m60Handoff.teamId && deployment.target === null && deployment.public === false &&
+      deployment.readyState === 'READY' && !deployment.gitSource && !deployment.aliasError &&
+      (!deployment.alias || Array.isArray(deployment.alias) && deployment.alias.length === 0) &&
+      deployment.meta?.aquaSourceSha === fullV2Source && deployment.meta.aquaPrebuiltManifestSha256 === prebuiltPreview.manifestSha256,
+    'FULLV2_PREBUILT_PREVIEW_PROVENANCE_UNVERIFIED');
+    return;
+  }
   check(deployment?.id === m60Handoff.previewId && deployment.projectId === m60Handoff.projectId &&
     deployment.ownerId === m60Handoff.teamId &&
     deployment.url === m60Handoff.previewHost && deployment.target === null && deployment.public === false &&
@@ -139,10 +185,10 @@ function compiledInputs(compiled, deployment, now, code) {
     code.replace('UNVERIFIED', 'MISMATCH'));
 }
 
-function stagedFrontend(stage, now) {
+function stagedFrontend(stage, now, candidatePreviewId) {
   const { deployment, sourceReceipt, compiled } = stage ?? {};
   check(/^dpl_[A-Za-z0-9]+$/.test(deployment?.id ?? '') &&
-    ![m60Handoff.previewId, m60Handoff.productionId].includes(deployment.id) &&
+    ![m60Handoff.previewId, m60Handoff.productionId, candidatePreviewId].includes(deployment.id) &&
     deployment.projectId === m60Handoff.projectId && deployment.ownerId === m60Handoff.teamId &&
     deployment.target === 'production' && deployment.readyState === 'READY' && deployment.readySubstate === 'STAGED' &&
     !deployment.gitSource && !deployment.aliasError && /^[a-z0-9-]+\.vercel\.app$/.test(deployment.url ?? '') &&
@@ -223,7 +269,7 @@ export function rehearseHeldM60FullV2(evidence, simulated, record, now = Date.no
   // production-target artifact and effective inputs before aliasing it.
   intent({ operation: 'vercel-stage', projectId: m60Handoff.projectId, sourceSha: fullV2Source,
     sourceManifestSha256: m60Handoff.manifestSha256, assignProductionDomains: false });
-  const stagedId = stagedFrontend(simulated.stagedFrontend, now);
+  const stagedId = stagedFrontend(simulated.stagedFrontend, now, evidence.preview.deployment.id);
   alias(simulated.afterStageWeb, m60Handoff.productionId);
   config(simulated.afterStageConfiguration, 'FullV2');
   check(runningAssembly(simulated.afterStageRuntime, target, now) === instanceId,
