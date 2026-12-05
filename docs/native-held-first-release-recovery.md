@@ -72,3 +72,8 @@ for the held receiver, not unrestricted legacy financial operation.
 Passing this admission contract does not authorize deployment or demonstrate a
 rollback/rehearsal. No production write, setting/credential change or financial
 activation was performed while implementing it.
+
+This older policy is not reused for the exact M60 receiver-to-FullV2 handoff.
+That separate decision is recorded in
+`governance/m60-fullv2-native-recovery-authority-20261205.json` and keeps its own
+pins, uncertainties and post-backend-deployment Web Host digest gate.
