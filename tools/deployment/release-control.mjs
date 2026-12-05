@@ -1633,7 +1633,7 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   requireThat(objectDigest(currentPlan) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
   if (qualified.fullV2Deployment !== undefined) {
-    await verifyFullV2Admission(api, qualified, options.fullV2Build, currentPlan);
+    await verifyFullV2Admission(api, qualified, options.fullV2Build, currentPlan, qualify);
     const baseGuard = guard;
     return deployFullV2(api, qualified, report, { ...options, guard: async () => {
       await baseGuard();
@@ -2409,7 +2409,7 @@ export async function main(env, options = {}) {
     }
     const receiverMode = validateReceiverAdmissionPlan(q, plan, receiverBuild);
     const isFullV2 = q.fullV2Deployment !== undefined;
-    if (isFullV2) await verifyFullV2Admission(api, q, JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')), plan);
+    if (isFullV2) await verifyFullV2Admission(api, q, JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')), plan, qualify);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
       options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
       verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;

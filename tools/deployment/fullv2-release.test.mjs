@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { clients, deploy, deploymentHistory, freezeCandidate, releaseKey, standingPolicy, targets, validateAdmissionJob, validatePolicy,
   validateDispatchInputs, validateRender, waitFor } from './release-control.mjs';
 import { createGitHubAdmission, validateGitHubAdmission } from './github-evidence.mjs';
@@ -220,6 +222,11 @@ test('FullV2 qualification binds the pinned build and operator to a nondeployabl
   assert.throws(() => validatePolicy(q, forbidden), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
   await assert.rejects(deploy(forbidden, q, standingPolicy, () => {}), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
   await assert.rejects(deployFullV2(forbidden, q, () => {}, forbidden), /QUALIFICATION_ONLY_CANNOT_DEPLOY/);
+});
+
+test('FullV2 CLI admission reaches the CI qualifier while the entry module is still evaluating', () => {
+  const fixture = fileURLToPath(new URL('./fixtures/fullv2-admission-cli-cycle.mjs', import.meta.url));
+  execFileSync(process.execPath, [fixture], { stdio: 'pipe', timeout: 5000 });
 });
 
 test('FullV2 credentials cannot be used for generic Render writes, jobs, or any Vercel mutation', async () => {
