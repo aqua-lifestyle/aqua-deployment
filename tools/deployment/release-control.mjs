@@ -8,7 +8,7 @@ import { AttestationDenied, verifyPrototypeAttestation } from './authorization-a
 import { VercelSourceDenied, approvedPublicInputs, prepareFrontend, validateFrontendProof, fileDeploymentBody,
   validateFileDeployment, validateFileDeploymentSource, verifyObservedFileDeployment } from './vercel-source.mjs';
 import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protectedReceiverReadiness, validateReadiness, validateD10Bindings } from './runtime-readiness.mjs';
-import { fullV2BuildJob, fullV2Mode, FullV2Denied, deployFullV2, validateFullV2Purpose, verifyFullV2Admission, verifyFullV2RunAuthority } from './fullv2-release.mjs';
+import { fullV2BuildJob, fullV2Mode, FullV2Denied, deployFullV2, fullV2RuntimeAudit, validateFullV2Purpose, verifyFullV2Admission, verifyFullV2RunAuthority } from './fullv2-release.mjs';
 import { fullV2Backend, fullV2Source } from './m60-fullv2-preflight.mjs';
 import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
 import { readFullV2HistoryCheckpoint } from './fullv2-execution-evidence.mjs';
@@ -1223,9 +1223,11 @@ export async function evidencePlan(api, candidate, policy) {
         return row.executorSha === descriptor.sha && row.releaseRunId === descriptor.runId &&
           row.releaseRunAttempt === descriptor.runAttempt && row.fullV2Deployment === fullV2Mode;
       }) && last.phase === 'fullv2-backend-verified' && last.frontendPromotionAuthorized === false &&
-        last.webHostAssemblySha256 === fullV2Backend.webHostAssemblySha256 && request?.renderDeployId === last.renderDeployId &&
+        Object.entries(fullV2RuntimeAudit()).every(([key, value]) => last[key] === value) &&
+        last.renderTrigger === 'api' && Number.isFinite(Date.parse(last.renderCreatedAt)) && request?.renderDeployId === last.renderDeployId &&
+        !Object.hasOwn(last, 'webHostAssemblySha256') && positiveAttempt(last.sqlEvidenceId) && /^[a-f0-9]{64}$/.test(last.sqlEvidenceSha256 ?? '') &&
         rows.some(row => row.phase === 'fullv2-observed-after' && row.deployId === last.renderDeployId &&
-          row.shellEvidenceId === last.shellEvidenceId && row.sqlEvidenceId === last.sqlEvidenceId &&
+          row.sourceSha === fullV2Source && row.instanceId === last.instanceId && row.sqlEvidenceId === last.sqlEvidenceId &&
           row.sqlEvidenceSha256 === last.sqlEvidenceSha256), 'FULLV2_AUDIT_UNVERIFIABLE');
       requireThat(candidate.sha !== fullV2Source, 'SOURCE_ALREADY_VERIFIED');
       fullV2Releases.push({ ...descriptor, renderDeployId: last.renderDeployId, sourceSha: last.sha });
@@ -2465,7 +2467,7 @@ export function safeReleaseFailureCode(error) {
     error instanceof ReadinessReleaseDenied || error instanceof ProspectiveBaselineDenied ||
     error instanceof FrontendReleaseDenied || error instanceof FailedFrontendReleaseDenied ||
     error instanceof BackendSuccessorReleaseDenied || error instanceof ReceiverReleaseDenied || error instanceof FullV2Denied ||
-    /^(?:FULLV2_(?:HELD_CONFIGURATION_MISMATCH|RENDER_DRIFT_OR_NOT_DRAINED|RENDER_DEPLOYMENT_MISMATCH|HELD_RUNTIME_UNVERIFIED|VERCEL_ALIAS_DRIFT|RENDER_OBSERVATION_WINDOW_INVALID|RENDER_INSTANCE_DEPLOY_BINDING_REQUIRED|RUNNING_WEB_HOST_MISMATCH)|PROTECTED_RUNTIME_READINESS_FAILED)$/.test(error?.message ?? '')) ?
+    /^(?:FULLV2_(?:HELD_CONFIGURATION_MISMATCH|RENDER_DRIFT_OR_NOT_DRAINED|RENDER_DEPLOYMENT_MISMATCH|HELD_RUNTIME_UNVERIFIED|VERCEL_ALIAS_DRIFT|RUNTIME_ASSURANCE_AUTHORITY_MISMATCH)|PROTECTED_RUNTIME_READINESS_FAILED)$/.test(error?.message ?? '')) ?
     error.message : 'UNEXPECTED_RELEASE_ERROR';
 }
 

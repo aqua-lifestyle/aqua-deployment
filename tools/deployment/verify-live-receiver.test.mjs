@@ -138,8 +138,10 @@ test('exact merged FullV2 preflight checks independent M60 evidence and a fresh 
   assert.deepEqual(result.missing, ['VERCEL_CANDIDATE_PROVENANCE']);
   assert.equal(result.recovery.status, 'OWNER_ACCEPTED_NATIVE_RECOVERY_LIMITATION');
   assert.equal(result.recovery.rollbackVerified, false);
-  assert.deepEqual(result.postDeploymentGates, [{ code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true,
-    authenticated: true, stage: 'after-fullv2-backend-deployment-before-frontend-promotion' }]);
+  assert.equal(result.runtimeAssurance.exactServingInstanceDllChecksum, 'NOT_VERIFIED');
+  assert.equal(result.runtimeAssurance.cryptographicProofOfRunningBytes, false);
+  assert.deepEqual(result.postDeploymentGates.map(gate => gate.code),
+    ['FULLV2_AUTHENTICATED_ROLLOUT_AND_HELD_RUNTIME', 'FULLV2_INDEPENDENT_M60_RECEIPT_CONTINUITY']);
   assert.ok(!JSON.stringify(result).includes('token-canary'));
 });
 
@@ -181,8 +183,11 @@ test('an authenticated prebuilt Preview receipt and scoped recovery acceptance c
     exactBuildRetention: 'NOT_VERIFIED', cachedArtifactEligibility: 'NOT_VERIFIED',
     rebuildReproducibility: 'UNKNOWN', recoveryTime: 'UNKNOWN'
   });
-  assert.deepEqual(result.postDeploymentGates, [{ code: 'FULLV2_RUNNING_WEB_HOST_DIGEST', required: true,
-    authenticated: true, stage: 'after-fullv2-backend-deployment-before-frontend-promotion' }]);
+  assert.equal(result.runtimeAssurance.exactServingInstanceDllChecksum, 'NOT_VERIFIED');
+  assert.equal(result.runtimeAssurance.cryptographicProofOfRunningBytes, false);
+  assert.equal(result.postDeploymentGates.length, 2);
+  assert.ok(result.postDeploymentGates.every(gate => gate.required && gate.authenticated &&
+    gate.stage === 'after-fullv2-backend-deployment-before-frontend-promotion'));
   assert.deepEqual(result.requiredOwnerAuthorisation, { required: true,
     scope: ['production-deployment', 'fullv2-selector-and-provider-writes', 'recovery-rehearsal', 'frontend-promotion'] });
   assert.ok(!JSON.stringify(result).includes('token-canary'));

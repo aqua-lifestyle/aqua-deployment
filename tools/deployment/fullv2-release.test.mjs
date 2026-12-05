@@ -26,12 +26,12 @@ const root = `/services/${serviceId}`, service = { id: serviceId, ownerId: 'tea-
     dockerContext: '.', dockerfilePath: './docker/api/Dockerfile', preDeployCommand: '', dockerCommand: '' } } };
 const at = second => new Date(Date.UTC(2026, 11, 5, 15, 0, second)).toISOString();
 
-function rehearsal(fault) {
+function rehearsal(fault, build = buildIdentity) {
   const mutations = [], audit = [];
   let tick = 30, artifact = 'M57-M60', selected = false, active = false;
   const before = { id: m60ReceiverDeployId, commit: { id: receiverSourceSha }, status: 'live',
     createdAt: at(0), startedAt: at(2), finishedAt: at(10) };
-  const after = { id: target, commit: { id: fullV2Source }, status: 'live', createdAt: at(40), startedAt: at(41), finishedAt: at(49) };
+  const after = { id: target, commit: { id: fullV2Source }, trigger: 'api', status: 'live', createdAt: at(40), startedAt: at(41), finishedAt: at(49) };
   const response = async (url, opts) => {
     const u = new URL(url), path = u.pathname;
     if (opts.method === 'PUT' || opts.method === 'POST') {
@@ -50,8 +50,11 @@ function rehearsal(fault) {
       if (path === `/v1${root}`) return Response.json(service);
       if (path === `/v1${root}/instances`) return Response.json([{ id: `${serviceId}-${active ? fault === 'instance drift' && tick > 51 ? 'xxxxx' : 'fghij' : 'abcde'}`,
         createdAt: at(active ? 45 : 5) }]);
-      if (path === `/v1${root}/deploys`) return Response.json((active ? [after, { ...before, status: 'deactivated' }] : [before]).map(deploy => ({ deploy })));
+      if (path === `/v1${root}/deploys`) return Response.json((active ? [{ ...after,
+        createdAt: fault === 'inventory rollout drift' ? at(39) : after.createdAt }, { ...before, status: 'deactivated' }] : [before]).map(deploy => ({ deploy })));
       if (path === `/v1${root}/deploys/${target}`) return Response.json({ ...after,
+        trigger: fault === 'missing provider provenance' ? undefined : fault === 'manual deployment' ? 'manual' : 'api',
+        commit: fault === 'missing live source' ? undefined : after.commit,
         status: fault === 'provider deploy failed' ? 'update_failed' : 'live' });
       if (path === '/v1/env-groups') return Response.json([]);
       if (path.startsWith('/v1/blueprints/')) return Response.json({ id: path.split('/').at(-1), status: 'paused', autoSync: false,
@@ -59,7 +62,8 @@ function rehearsal(fault) {
       const key = path.split('/').at(-1);
       const value = key === 'DATABASE_URL' ? `postgresql://${databaseId}:5432/aqualifestyle` : key === 'AQUA_API_ARTIFACT'
         ? selected && fault !== 'selector drift' ? 'FullV2' : 'M57-M60' : heldSettings[key];
-      return value == null ? new Response(null, { status: 404 }) : Response.json({ key, value });
+      const drift = fault === key || active && fault === `after:${key}`;
+      return !drift && value == null ? new Response(null, { status: 404 }) : Response.json({ key, value: drift ? 'true' : value });
     }
     if (u.origin === 'https://api.vercel.com') {
       if (path.endsWith('/aliases')) return Response.json({ aliases: [{ alias: productionHost, deploymentId: productionId }] });
@@ -82,21 +86,18 @@ function rehearsal(fault) {
       if (tick === (active ? 51 : 31)) tick++;
       const own = { releaseRunId, releaseRunAttempt: 1, executorSha, phase, sourceSha, deployId, instanceId, serviceId,
         observedAt: at(active ? 51 : 31), readinessSha256 };
-      const comment = (kind, user, fields) => ({ id: active ? kind === 'sql' ? 13 : 12 : kind === 'sql' ? 11 : 10,
+      const comment = (user, fields) => ({ id: active ? 13 : 11,
         user, issue_url: `https://api.github.com/repos/${executorRepository}/issues/96`, created_at: own.observedAt,
-        updated_at: own.observedAt, body: JSON.stringify({ contract: `aqua.fullv2-${kind}-observation-v1`, ...own, ...fields }) });
-      const shell = comment('shell', operator, { measurement: 'RENDER_DASHBOARD_SHELL_MAPPED_WEB_HOST',
-        webHostAssemblySha256: active ? fault === 'wrong serving digest' ? 'b'.repeat(64) : desired : receiverAssemblySha256 });
-      const sql = comment('sql', custodian, { databaseId, catalogSha256, migrationCount: fault === 'not M60' ? 59 : 60,
+        updated_at: own.observedAt, body: JSON.stringify({ contract: 'aqua.fullv2-sql-observation-v1', ...own, ...fields }) });
+      const sql = comment(fault === 'untrusted SQL' ? operator : custodian, { databaseId, catalogSha256, migrationCount: fault === 'not M60' ? 59 : 60,
+        ...(fault === 'wrong SQL deployment' && active ? { deployId: 'dep-unrelated' } : {}),
         readOnlyTransaction: true, receiptIntegrityVerified: true, receiptsSha256: '1'.repeat(64), heldInboxSha256: '2'.repeat(64),
         paymentsSha256: active && fault === 'payment drift' ? 'b'.repeat(64) : '3'.repeat(64), cutoverSha256: '4'.repeat(64),
         ...(active ? { beforeObservationSha256: waiting.beforeObservationSha256, existingReceiptRowsUnchanged: true,
           existingHeldInboxRowsUnchanged: fault !== 'held inbox rows changed', interveningActivity: 'VERIFIED_HELD_RECEIPT_APPEND_ONLY',
           interveningActivitySha256: '5'.repeat(64) } : {}) });
-      if (fault === 'missing post shell' && active) return [sql];
-      if (fault === 'missing receiver shell' && !active) return [sql];
-      if (fault === 'combined witness') shell.user = custodian;
-      return [shell, sql];
+      if (fault === 'missing after SQL' && active || fault === 'missing before SQL' && !active) return [];
+      return [sql];
     },
     health: async () => ({ status: 200, receiver: artifact, recovery: null, body: { status: 'Healthy', environment: 'Production',
       buildId: active ? fullV2Source : receiverSourceSha, databaseStatus: 'Healthy', redisStatus: 'Healthy',
@@ -104,18 +105,18 @@ function rehearsal(fault) {
       aqGreenOperationalReadiness: 'NotCommissioned', contractCapabilities: [] } }),
     receiverReadiness: async () => ({ status: 200, body: { contract: 'aqua.yoco-receipt-readiness', version: 1,
       status: 'Ready', mode: 'M57-M60', buildId: receiverSourceSha, receiverAssemblySha256, appliedMigrationCount: 60,
-      receiptStore: 'ReadVerifiedAndWritable', restrictedOperations: 'ReceiptOnly' } }),
+      receiptStore: 'ReadVerifiedAndWritable', restrictedOperations: fault === 'not receipt-only' ? 'Normal' : 'ReceiptOnly' } }),
     readiness: async () => ({ status: 200, body: { contract: 'aqua.production-readiness', version: 1, status: 'Ready',
       buildId: fullV2Source, birdConfiguration: 'StartupValidated', yocoConfiguration: 'StartupValidated',
-      profile: 'normal-integrated', restrictedOperations: 'ConfigurationHeld' } })
+      profile: 'normal-integrated', restrictedOperations: fault === 'not configuration held' ? 'Normal' : 'ConfigurationHeld' } })
   };
   return { audit, mutations, run: () => deployFullV2(api, qualified, row => audit.push(row), {
-    guard: async () => {}, waitFor, deploymentHistory, validateRender, now: () => Date.parse(at(tick)),
+    guard: async () => {}, fullV2Build: build, waitFor, deploymentHistory, validateRender, now: () => Date.parse(at(tick)),
     pause: async () => { tick++; }, attempts: 3
   }) };
 }
 
-test('complete write-blocked release calls only the selector and the pinned deploy, then verifies both separate witnesses', async () => {
+test('write-blocked release verifies rollout and SQL continuity without asserting a running checksum', async () => {
   const r = rehearsal();
   await r.run();
   assert.deepEqual(r.mutations, [
@@ -126,24 +127,39 @@ test('complete write-blocked release calls only the selector and the pinned depl
     'fullv2-render-requesting', 'fullv2-render-requested', 'fullv2-waiting-after', 'fullv2-observed-after', 'fullv2-backend-verified']);
   const last = r.audit.at(-1);
   assert.equal(last.renderDeployId, target);
-  assert.equal(last.webHostAssemblySha256, desired);
+  assert.equal(last.renderTrigger, 'api');
+  assert.equal(last.buildWebHostAssemblySha256, desired);
+  assert.equal(last.exactServingInstanceDllChecksum, 'NOT_VERIFIED');
+  assert.equal(last.cryptographicProofOfRunningBytes, false);
+  assert.equal(last.rollbackVerified, false);
+  assert.equal(Object.hasOwn(last, 'webHostAssemblySha256'), false);
   assert.equal(last.frontendPromotionAuthorized, false);
 });
 
 test('rejected, ambiguous or unverified operations never retry, repair or touch a frontend alias', async () => {
   for (const [fault, writes, code] of [
     ['not M60', 0, 'FULLV2_SQL_M60_AND_RECEIPT_INTEGRITY_REQUIRED'],
-    ['combined witness', 0, 'FULLV2_WITNESS_TIMEOUT'],
-    ['missing receiver shell', 0, 'FULLV2_WITNESS_TIMEOUT'],
+    ['untrusted SQL', 0, 'FULLV2_WITNESS_TIMEOUT'],
+    ['missing before SQL', 0, 'FULLV2_WITNESS_TIMEOUT'],
+    ['not receipt-only', 0, 'RECEIVER_READINESS_FAILED'],
+    ['App__AQGreenV2__Commissioning__Enabled', 0, 'NORMAL_RUNTIME_CONFIGURATION_UNVERIFIED'],
+    ['App__WeeklyCommissions__Enabled', 0, 'NORMAL_RUNTIME_CONFIGURATION_UNVERIFIED'],
+    ['App__AutomaticPayouts__Enabled', 0, 'NORMAL_RUNTIME_CONFIGURATION_UNVERIFIED'],
+    ['after:App__FinancialOperations__Enabled', 2, 'NORMAL_RUNTIME_CONFIGURATION_UNVERIFIED'],
     ['selector drift', 1, 'NORMAL_RUNTIME_CONFIGURATION_UNVERIFIED'],
     ['selector network loss', 1, 'AMBIGUOUS_PROVIDER_POST'],
     ['wrong acknowledged revision', 2, 'FULLV2_DEPLOYMENT_ACKNOWLEDGEMENT_MISMATCH'],
+    ['missing provider provenance', 2, 'FULLV2_RENDER_ROLLOUT_PROVENANCE_MISMATCH'],
+    ['manual deployment', 2, 'FULLV2_RENDER_ROLLOUT_PROVENANCE_MISMATCH'],
+    ['inventory rollout drift', 2, 'FULLV2_RENDER_ROLLOUT_PROVENANCE_MISMATCH'],
+    ['missing live source', 2, 'FULLV2_DEPLOYMENT_IDENTITY_DRIFT'],
     ['provider deploy failed', 2, 'PROVIDER_DEPLOYMENT_FAILED'],
     ['payment not held', 2, 'FULLV2_HELD_RUNTIME_UNVERIFIED'],
     ['alias drift', 2, 'FULLV2_VERCEL_ALIAS_DRIFT'],
     ['instance drift', 2, 'FULLV2_SERVING_INSTANCE_CHANGED'],
-    ['wrong serving digest', 2, 'FULLV2_SERVING_ASSEMBLY_UNVERIFIED'],
-    ['missing post shell', 2, 'FULLV2_WITNESS_TIMEOUT'],
+    ['missing after SQL', 2, 'FULLV2_WITNESS_TIMEOUT'],
+    ['wrong SQL deployment', 2, 'FULLV2_WITNESS_IDENTITY_MISMATCH'],
+    ['not configuration held', 2, 'PROTECTED_RUNTIME_READINESS_FAILED'],
     ['payment drift', 2, 'FULLV2_SQL_RECEIPT_CONTINUITY_MISMATCH'],
     ['held inbox rows changed', 2, 'FULLV2_SQL_RECEIPT_CONTINUITY_MISMATCH']
   ]) {
@@ -152,6 +168,11 @@ test('rejected, ambiguous or unverified operations never retry, repair or touch 
     assert.equal(r.mutations.length, writes, fault);
     assert.ok(r.mutations.every(write => write.origin === 'https://api.render.com'), fault);
     assert.equal(r.audit.some(row => row.phase === 'fullv2-backend-verified'), false, fault);
+  }
+  for (const build of [null, { ...buildIdentity, sourceSha: receiverSourceSha }]) {
+    const r = rehearsal(undefined, build);
+    await assert.rejects(r.run(), /FULLV2_BUILD_IDENTITY_MISMATCH/);
+    assert.deepEqual(r.mutations, []);
   }
 });
 

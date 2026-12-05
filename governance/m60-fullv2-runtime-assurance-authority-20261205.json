@@ -1,0 +1,30 @@
+{
+  "contract": "aqua.m60-fullv2-runtime-assurance-authority",
+  "version": 1,
+  "recordedOn": "2026-12-05",
+  "businessDecisionStatus": "CONFIRMED",
+  "authorityOrigin": "Explicit owner decision in the current authenticated conversation: accept alternative runtime assurance for the exact AQGreen FullV2 M60 handoff in executor PR #101.",
+  "scope": {
+    "releaseMode": "aqgreen-fullv2-v1",
+    "applicationSha": "103d9602fd92894ce805a879a3b8c4ed8f7be33a",
+    "sourceTree": "5e6acdaa967595d6803e3abc9a2548266ebdd2c9",
+    "buildWebHostAssemblySha256": "3aca003471e5c746b4f31cb9e2b724c6eaf455d9df83c07b0ed09be16e08fffc",
+    "renderServiceId": "srv-d9f0k8e1a83c73d8n1b0",
+    "m60ReceiverDeployId": "dep-dc8e6vk9v7es738tjs4g",
+    "databaseId": "dpg-d9f0jne1a83c73d8m780-a",
+    "m60CatalogSha256": "ab55e2b96d575ad3b7526f46b25d4d6d3957a053abf2d14a360169e36a28bb68"
+  },
+  "assurance": {
+    "standard": "AUTHENTICATED_PROVENANCE_PROTECTED_RUNTIME_AND_INDEPENDENT_SQL",
+    "exactServingInstanceDllChecksum": "NOT_VERIFIED",
+    "cryptographicProofOfRunningBytes": false,
+    "approvedSourceAndBuildRequired": true,
+    "authenticatedRenderRolloutRequired": true,
+    "protectedHeldRuntimeRequired": true,
+    "independentM60AndReceiptContinuityRequired": true
+  },
+  "productionDispatchAuthorized": false,
+  "frontendPromotionAuthorized": false,
+  "paymentActivationAuthorized": false,
+  "rollbackVerified": false
+}
