@@ -118,7 +118,7 @@ test('OIDC stays within the protected baseline and provider release jobs',()=>{
   assert.match(baseline,/id-token: write/);
   const permissions=baseline.split('    permissions:\n')[1]?.split('    steps:\n')[0];
   assert.equal(permissions?.split('\n').map(line=>line.trim()).filter(Boolean).join('\n'),
-    'actions: read\nchecks: read\ncontents: read\nid-token: write\npull-requests: read');
+    'actions: read\nchecks: read\ncontents: read\nid-token: write\nissues: read\npull-requests: read');
   assert.match(baseline,/AQGREEN_EVIDENCE_READ_TOKEN: \$\{\{ secrets\.AQGREEN_EVIDENCE_READ_TOKEN \}\}/);
   assert.match(baseline,/prospective_mode == 'capture-baseline'/);
   assert.match(baseline,/node tools\/deployment\/release-control\.mjs capture-baseline/);
