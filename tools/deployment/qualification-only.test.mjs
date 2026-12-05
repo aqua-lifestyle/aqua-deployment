@@ -133,6 +133,28 @@ test('production condition rejects qualification-only and absent or unknown qual
     assert.equal(productionEligible({ qualification }), false, String(qualification));
 });
 
+test('both FullV2 purposes reach the isolated build and admission; only release purpose is eligible for production', () => {
+  const releaseMode = 'aqgreen-fullv2-v1', prospective = 'none';
+  const workflow = readFileSync(new URL('../../.github/workflows/deploy.yml', import.meta.url), 'utf8');
+  const build = workflow.split('\n  receiver-build:\n')[1].split('\n  admission:\n')[0];
+  const admit = workflow.split('\n  admission:\n')[1].split('\n  production:\n')[0];
+  const buildIf = build.match(/^    if: (.+)$/m)?.[1];
+  const admitIf = admit.match(/^    if: >-\n([\s\S]+?)\n    runs-on:/m)?.[1]?.replaceAll('needs.receiver-build', "needs['receiver-build']");
+  assert.ok(buildIf && admitIf);
+  assert.doesNotMatch(build, /environment:|secrets\.(RENDER_API_KEY|VERCEL_TOKEN)/);
+  for (const qualification of ['true', 'false']) {
+    const needs = { candidate: { result: 'success', outputs: { release_mode: releaseMode,
+      qualification_only: qualification, prospective_mode: prospective } }, baseline: { result: 'skipped' } };
+    const ctx = { inputs: { release_mode: releaseMode }, needs, always: () => true };
+    assert.equal(runInNewContext(buildIf, ctx, { timeout: 100 }), true);
+    needs['receiver-build'] = { result: 'success' };
+    assert.equal(runInNewContext(admitIf.trim(), ctx, { timeout: 100 }), true);
+    assert.equal(productionEligible({ releaseMode, qualification, prospective }), qualification === 'false');
+    needs['receiver-build'].result = 'failure';
+    assert.equal(runInNewContext(admitIf.trim(), ctx, { timeout: 100 }), false);
+  }
+});
+
 test('production condition rejects baseline capture even if both required jobs appear successful', () => {
   assert.equal(productionEligible({ prospective: 'capture-baseline', baseline: 'success' }), false);
   assert.equal(productionEligible({ prospective: 'capture-baseline' }), false);
