@@ -94,7 +94,8 @@ export async function verifyLiveReceiver(env, fetcher = fetch) {
     readiness: response.body, health: { status: health.status, buildId: health.buildId, paymentAvailability: health.paymentAvailability }
   };
   if (!m60) return observation;
-  return { ...fullV2PreflightRecord(inputs, observation), providerWitnesses: await readHeldM60ProviderWitnesses(github.executor) };
+  const providerWitnesses = await readHeldM60ProviderWitnesses(github.executor);
+  return { ...fullV2PreflightRecord(inputs, observation, providerWitnesses), providerWitnesses };
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
