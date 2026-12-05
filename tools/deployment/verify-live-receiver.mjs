@@ -4,6 +4,7 @@ import { receiverSourceSha, receiverAssemblySha256, validateReceiverHealth, vali
 import { protectedReceiverReadiness } from './runtime-readiness.mjs';
 import { fullV2Source, fullV2PreflightRecord, verifyFullV2Inputs, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { readHeldM60ProviderWitnesses } from './m60-fullv2-handoff.mjs';
+import { qualify } from './release-control.mjs';
 
 export const liveReceiverVerificationMode = 'aqgreen-verify-live-receiver-v1';
 const executorRepo = 'aqua-lifestyle/aqua-deployment';
@@ -73,7 +74,7 @@ export async function verifyLiveReceiver(env, fetcher = fetch) {
     gh: route => readGithub(sourceApi + route),
     executor: route => readGithub(`https://api.github.com/repos/${executorRepo}${route}`, env.GH_TOKEN)
   };
-  const inputs = m60 ? await verifyFullV2Inputs(github, env.SOURCE_CI_RUN) : undefined;
+  const inputs = m60 ? await verifyFullV2Inputs(github, env.SOURCE_CI_RUN, qualify) : undefined;
   check(!m60 || String(inputs.source.ciRunAttempt) === env.SOURCE_CI_ATTEMPT, 'FULLV2_CI_ATTEMPT_MISMATCH');
   await verifyRender();
   const response = await protectedReceiverReadiness(env, receiverSourceSha, receiverAssemblySha256, readOnly);

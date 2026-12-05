@@ -54,13 +54,13 @@ export async function verifyFullV2RunAuthority(api, q) {
   q.qualificationOnly ? 'FULLV2_QUALIFICATION_OPERATOR_REQUIRED' : 'FULLV2_OWNER_DISPATCH_REQUIRED');
 }
 
-export async function verifyFullV2Admission(api, q, build, plan) {
+export async function verifyFullV2Admission(api, q, build, plan, qualify) {
   validateFullV2Build(build, q);
   fullV2RuntimeAudit();
   deny(plan?.fullV2History?.renderDeployId === m60ReceiverDeployId && plan.fullV2History.originalConclusion === 'failure' &&
     plan.resume === null && plan.resumeChain?.length === 0, 'FULLV2_HISTORY_CHECKPOINT_REQUIRED');
   await verifyFullV2RunAuthority(api, q);
-  const inputs = await verifyFullV2Inputs(api, q.ciRunId);
+  const inputs = await verifyFullV2Inputs(api, q.ciRunId, qualify);
   deny(inputs.source.sha === q.sha && inputs.source.ciRunAttempt === q.ciRunAttempt &&
     inputs.m60CatalogSha256 === m60Handoff.catalogSha256, 'FULLV2_M60_EVIDENCE_MISMATCH');
 }

@@ -35,8 +35,9 @@ export function m60FullV2RuntimeAssurance() {
 // Authentication of completed facts, not a new source of deployment authority.
 // All routes are invoked through the caller's GET-only clients. The M60 proof
 // does not turn the failed receiver workflow into a successful release receipt.
-export async function verifyFullV2Inputs(api, runId) {
-  const { qualify } = await import('./release-control.mjs');
+// The entry point supplies the real CI qualifier so this check never awaits
+// importing release-control while its CLI is still evaluating.
+export async function verifyFullV2Inputs(api, runId, qualify) {
   const [ci, commit, pr, reviews, m60, prior] = await Promise.all([
     qualify(api, runId), api.gh(`/git/commits/${fullV2Source}`), api.gh('/pulls/142'),
     api.gh('/pulls/142/reviews?per_page=100'), api.executor(`/issues/comments/${attestationId}`),
