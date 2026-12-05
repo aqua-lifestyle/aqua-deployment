@@ -140,6 +140,38 @@ test('exact merged FullV2 preflight checks independent M60 evidence and a fresh 
   assert.ok(!JSON.stringify(result).includes('token-canary'));
 });
 
+test('an authenticated prebuilt Preview receipt clears only the Vercel candidate provenance gap', async () => {
+  const observedAt = new Date(Date.now() - 60_000).toISOString();
+  const createdAt = new Date().toISOString();
+  const receipt = {
+    contract: 'aqua.vercel-prebuilt-preview-receipt-v1', version: 1,
+    deploymentId: 'dpl_AvmR1ugdtadDsDmwoV5CnwkPurNx',
+    deploymentHost: 'aqua-lifestyle-gy2okof4j-aqua-lifestyle-club.vercel.app',
+    project: 'prj_6qL1e43KhsWrRshY5GxdmGl3HGMz', teamId: 'team_Hc3BWfhTLfwLzwbgbtaasBUY',
+    productionId: 'dpl_7Wu6TQsJNWQkG3HF11TKinwEff9G', target: 'preview', status: 'READY',
+    sourceSha: fullV2Source, sourceTree: '5e6acdaa967595d6803e3abc9a2548266ebdd2c9',
+    frontendSourceManifestSha256: 'dec9c2c219294cb46ed927575b3efecef2eb87ac074f329e3f1225fa399c5fa5',
+    manifestSha256: '2ab73ef259b6ee6bbf3414b235afae3bab3aa641ccd56e0075a6014b2bc5e730',
+    outputSha256: '5ede484ec4edb39cbda68e1cf7dc175bb9e385708ff2cd4180210e2fafa50eed',
+    uploadSha256: '8d53f480279771831b2a226b4d1e8bf9ef41d5799a640efb2393370919eff2d7',
+    compiledInputsSha256: '12c8f6889f1c92e1adb4d08a4256603d2ca24d972a4c57da328b3526dedf86f8',
+    compiledAssets: [{ path: '/_next/static/chunks/2m5hsb_21t5-_.js',
+      sha256: '5ff5d02c83f28d2670067e39042401674f127029eeee226d80214a2cf826f199', bytes: 21705 }],
+    requestSha256: '1fad24a64878b2a1c16764e533bea2b312ce9645cfc0901946b686bb49847d0d',
+    transportSha256: 'ee4735e0e0b5bc2d49165a3b11afb9ea5d04e0401ff559f5922a2d54c4a1d5b8',
+    acknowledgedUploads: 1255, submittedFiles: 1674,
+    configurationEvidence: 'sealed-prebuilt-compiled-literals-bound-to-authenticated-create', observedAt
+  };
+  const row = { id: 3, issue_url: `https://api.github.com/repos/${executor}/issues/96`,
+    user: { ...creator }, created_at: createdAt, updated_at: createdAt, body: JSON.stringify(receipt) };
+  const result = await verifyLiveReceiver(fullV2Env,
+    fullV2Fixture({ mutate: (_, execution) => { execution['/issues/96/comments?per_page=100'] = [row]; } }));
+  assert.equal(result.providerWitnesses.prebuiltPreview.deploymentId, receipt.deploymentId);
+  assert.deepEqual(result.providerWitnesses.missing, ['FULLV2_M60_ROLLBACK_UNVERIFIED']);
+  assert.deepEqual(result.missing, ['RENDER_EXACT_ROLLBACK_BUILD_AND_CONFIGURATION', 'FULLV2_RUNNING_WEB_HOST_DIGEST']);
+  assert.ok(!JSON.stringify(result).includes('token-canary'));
+});
+
 test('FullV2 refuses pre-M60 or unknown schema, edited M60 attestations, revoked approval, and rewritten failed history', async () => {
   for (const appliedMigrationCount of [57, 59, 61])
     await assert.rejects(verifyLiveReceiver(fullV2Env, fullV2Fixture({ runtime: { ...m60Runtime, appliedMigrationCount } })),
