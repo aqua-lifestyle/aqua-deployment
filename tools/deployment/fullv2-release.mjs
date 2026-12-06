@@ -105,7 +105,8 @@ function checkedView(view, deployId, sha, rolloutCreatedAt) {
   if (sha === fullV2Source) deny(deploy.trigger === 'api' && deploy.createdAt === rolloutCreatedAt,
     'FULLV2_RENDER_ROLLOUT_PROVENANCE_MISMATCH');
   deny(view.instances?.length === 1 && new RegExp(`^${m60Handoff.serviceId}-[a-z0-9]{5}$`).test(instance?.id ?? '') &&
-    time(deploy.createdAt) <= time(deploy.startedAt) && time(deploy.startedAt) <= time(instance.createdAt) &&
+    time(deploy.createdAt) <= time(deploy.finishedAt) && time(deploy.startedAt) <= time(deploy.finishedAt) &&
+    time(deploy.createdAt) <= time(instance.createdAt) && time(deploy.startedAt) <= time(instance.createdAt) &&
     time(instance.createdAt) <= time(deploy.finishedAt) && time(deploy.finishedAt) <= time(view.observedAt),
   'FULLV2_INSTANCE_NOT_BOUND_TO_ROLLOUT');
   return objectDigest({ deployId, sha, deployCreatedAt: deploy.createdAt, instanceId: instance.id, instanceCreatedAt: instance.createdAt });

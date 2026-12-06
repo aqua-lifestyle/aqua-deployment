@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { objectDigest } from './github-evidence.mjs';
-import { admitHeldM60FullV2, m60Handoff as p, m60NativeRecoveryAcceptance, readHeldM60ProviderWitnesses, rehearseHeldM60FullV2 } from './m60-fullv2-handoff.mjs';
+import { admitHeldM60FullV2, m60Handoff as p, m60NativeRecoveryAcceptance, readHeldM60ProviderWitnesses,
+  rehearseHeldM60FullV2, verifyFullV2InstanceBracket } from './m60-fullv2-handoff.mjs';
 import { fullV2Backend, fullV2Source, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { receiverAssemblySha256, receiverSettings, receiverSourceSha } from './receiver-release.mjs';
 
@@ -80,6 +81,21 @@ test('the exact M60 rehearsal emits only explicit, serial write-blocked intents'
       assignProductionDomains: false, providerWriteBlocked: true },
     { operation: 'vercel-promote', projectId: p.projectId, deploymentId: stagedId, providerWriteBlocked: true }
   ]);
+});
+
+test('a Render start acknowledgement before creation still brackets the exact serving instance', () => {
+  const before = { serviceId: p.serviceId, deployments: [
+    { id: m60ReceiverDeployId, status: 'deactivated', createdAt: '2026-12-03T03:00:00Z', commit: { id: receiverSourceSha } },
+    { id: fakeDeployId, status: 'live', createdAt: '2026-12-03T03:35:26.412417Z',
+      startedAt: '2026-12-03T03:35:26.382477Z', finishedAt: '2026-12-03T03:36:13.07333Z', commit: { id: fullV2Source } }
+  ], instances: [{ id: instanceId, createdAt: '2026-12-03T03:35:44Z' }], observedAt: '2026-12-03T03:36:13.07333Z' };
+  const after = { ...before, deployments: before.deployments.map(row => ({ ...row })),
+    instances: before.instances.map(row => ({ ...row })), observedAt: '2026-12-03T03:36:20Z' };
+  assert.equal(verifyFullV2InstanceBracket(before, after, '2026-12-03T03:36:15Z', fakeDeployId,
+    Date.parse('2026-12-03T03:36:30Z')), instanceId);
+  const earlyInstance = { ...after, instances: [{ ...after.instances[0], createdAt: '2026-12-03T03:35:20Z' }] };
+  assert.throws(() => verifyFullV2InstanceBracket(before, earlyInstance, '2026-12-03T03:36:15Z', fakeDeployId,
+    Date.parse('2026-12-03T03:36:30Z')), /FULLV2_RENDER_INSTANCE_DEPLOY_BINDING_REQUIRED/);
 });
 
 test('missing or incorrect admission evidence stops before the selector intent', () => {

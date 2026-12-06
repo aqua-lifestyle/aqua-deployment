@@ -65,6 +65,61 @@ export async function readFullV2AliasStop(api, candidate, run, attempt, job, des
   return validateFullV2AliasStop(candidate, run, attempt, job, descriptor, artifact, bytes);
 }
 
+export const fullV2TimestampStop = Object.freeze({ runId: '47627022398', attempt: 1, runNumber: 110,
+  executorSha: 'ab202f9bd4d800c40fc97d0c05eaf73228d151e4', productionJobId: 146011514348, artifactId: '15977669451',
+  archiveDigest: 'sha256:362ea66452ac1814ff5d47b029744105fee499ae447521c2728aef48637eb1f4',
+  auditSha256: '0b607511e8c07cb82e9c51fdfa80ed11e975cf6bb0cdadf7eb38138ce2e58653',
+  terminalFailureCode: 'FULLV2_INSTANCE_NOT_BOUND_TO_ROLLOUT' });
+
+export function validateFullV2TimestampStop(candidate, run, attempt, job, descriptor, artifact, bytes) {
+  const p = fullV2TimestampStop;
+  const custodian = actor => actor?.id === 307076734 && actor.login === 'aqualifestyleclub';
+  check(candidate?.fullV2Deployment === 'aqgreen-fullv2-v1' && candidate.sha === fullV2Source &&
+    run?.id === Number(p.runId) && run.run_number === p.runNumber && run.run_attempt === p.attempt && attempt === p.attempt &&
+    run.head_sha === p.executorSha && run.status === 'completed' && run.conclusion === 'failure' &&
+    run.event === 'workflow_dispatch' && run.head_branch === 'main' && run.path === '.github/workflows/deploy.yml' &&
+    run.repository?.full_name === executor && run.head_repository?.full_name === executor &&
+    custodian(run.actor) && custodian(run.triggering_actor), 'FULLV2_TIMESTAMP_STOP_EXECUTION_DRIFT');
+  const failed = job?.steps?.filter(step => step.conclusion === 'failure');
+  check(job?.id === p.productionJobId && job.run_id === run.id && job.run_attempt === attempt && job.status === 'completed' &&
+    job.name === 'Unattended recovery release' && job.conclusion === 'failure' && failed?.length === 1 &&
+    failed[0].name === 'Revalidate policy, provenance, providers and recovery before automatic deployment',
+  'FULLV2_TIMESTAMP_STOP_JOB_DRIFT');
+  check(descriptor?.runId === p.runId && descriptor.runAttempt === p.attempt && descriptor.sha === p.executorSha &&
+    descriptor.artifactId === p.artifactId && artifact?.id === p.artifactId && artifact.digest === p.archiveDigest &&
+    Buffer.isBuffer(bytes) && sha256(bytes) === p.auditSha256, 'FULLV2_TIMESTAMP_STOP_AUDIT_DRIFT');
+  const rows = bytes.toString('utf8').trimEnd().split('\n').map(JSON.parse);
+  check(rows.length === 1, 'FULLV2_TIMESTAMP_STOP_AUDIT_DRIFT');
+  const [row] = rows;
+  check(row.phase === 'failed' && row.code === p.terminalFailureCode && row.version === 4 &&
+    row.releaseRunId === p.runId && row.releaseRunAttempt === p.attempt && row.executorSha === p.executorSha &&
+    row.sha === candidate.sha && row.ciRunId === '47223512921' && row.ciRunAttempt === 2 &&
+    row.policySha256 === candidate.policySha256 && row.qualificationOnly === false &&
+    row.fullV2Deployment === candidate.fullV2Deployment &&
+    ['repository', 'executorRepository', 'renderServiceId', 'vercelProjectId', 'vercelTeamId', 'environment', 'profile']
+      .every(key => row[key] === candidate[key]) && !row.renderDeployId && !row.vercelDeployId,
+  'FULLV2_TIMESTAMP_STOP_AUDIT_DRIFT');
+  return Object.freeze({ ...p, outcome: 'FAILED_PRE_WRITE_STOP', originalConclusion: 'failure',
+    providerWriteInitiated: false, successfulPredecessor: false, continuationAuthorized: false,
+    providerReadback: { observedOn: '2026-12-06', selector: 'M57-M60',
+      liveRenderDeployId: 'dep-dc8e6vk9v7es738tjs4g', liveRenderSource: 'a52af868e11e46e32fda4df5936e9f76682a1625',
+      liveRenderCreatedAt: '2026-12-03T03:35:26.412417Z', liveRenderStartedAt: '2026-12-03T03:35:26.382477Z',
+      liveRenderFinishedAt: '2026-12-03T03:36:13.07333Z', instanceId: 'srv-d9f0k8e1a83c73d8n1b0-49ptz',
+      instanceCreatedAt: '2026-12-03T03:35:44Z', canonicalHost: 'www.aqualifestyleclub.co.za',
+      canonicalAliasDeploymentId: 'dpl_7Wu6TQsJNWQkG3HF11TKinwEff9G',
+      canonicalAliasUpdatedAt: '2026-11-25T19:44:41.332Z', deploymentState: 'READY/PROMOTED',
+      activeRollingRelease: false, pendingRenderDeploys: 0 } });
+}
+
+export async function readFullV2TimestampStop(api, candidate, run, attempt, job, descriptor) {
+  const p = fullV2TimestampStop;
+  const artifact = validateArtifact(await api.executor(`/actions/artifacts/${p.artifactId}`), p.runId, p.executorSha,
+    `production-release-audit-${p.runId}-1`, 1423239668);
+  check(artifact.id === p.artifactId && artifact.digest === p.archiveDigest, 'FULLV2_TIMESTAMP_STOP_AUDIT_DRIFT');
+  const bytes = await readGitHubArtifact(api, 'executor', artifact, 'release-report.jsonl');
+  return validateFullV2TimestampStop(candidate, run, attempt, job, descriptor, artifact, bytes);
+}
+
 // Authenticate a past write and its original failure. Current liveness and M60
 // have to be checked independently; this fact is never a verified predecessor.
 export async function readFullV2ReceiverFailure(api) {

@@ -248,7 +248,8 @@ export function verifyFullV2InstanceBracket(before, after, observedAt, expectedI
     const instance = view.instances?.[0];
     check(Array.isArray(view.instances) && view.instances.length === 1 &&
       new RegExp(`^${m60Handoff.serviceId}-[a-z0-9]{5}$`).test(instance?.id ?? '') &&
-      time(deploy.createdAt) <= time(deploy.startedAt) && time(deploy.startedAt) <= time(instance.createdAt) &&
+      time(deploy.createdAt) <= time(deploy.finishedAt) && time(deploy.startedAt) <= time(deploy.finishedAt) &&
+      time(deploy.createdAt) <= time(instance.createdAt) && time(deploy.startedAt) <= time(instance.createdAt) &&
       time(instance.createdAt) <= time(deploy.finishedAt) && time(deploy.finishedAt) <= first,
     'FULLV2_RENDER_INSTANCE_DEPLOY_BINDING_REQUIRED');
     return { deploy, instance };
