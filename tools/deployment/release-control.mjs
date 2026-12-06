@@ -11,7 +11,8 @@ import { runtimeSettings, cleanStartRuntimeSettings, protectedReadiness, protect
 import { fullV2BuildJob, fullV2Mode, FullV2Denied, deployFullV2, fullV2RuntimeAudit, validateFullV2Purpose, verifyFullV2Admission, verifyFullV2RunAuthority } from './fullv2-release.mjs';
 import { fullV2Backend, fullV2Source } from './m60-fullv2-preflight.mjs';
 import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
-import { fullV2AliasStop, readFullV2AliasStop, readFullV2HistoryCheckpoint } from './fullv2-execution-evidence.mjs';
+import { fullV2AliasStop, fullV2TimestampStop, readFullV2AliasStop, readFullV2HistoryCheckpoint,
+  readFullV2TimestampStop } from './fullv2-execution-evidence.mjs';
 import { receiverReleaseMode, receiverSourceSha, receiverWriteKeys, receiverAbsentKey, validateReceiverBuild,
   validateReceiverPurpose, validateReceiverHistoricalPlan, validateReceiverReceipt,
   deployReceiver, ReceiverReleaseDenied } from './receiver-release.mjs';
@@ -1358,11 +1359,14 @@ export async function evidencePlan(api, candidate, policy) {
       // Qualification-only success is already authenticated above. Preserve it
       // as a successful check with no deployment, not as a failed run/predecessor.
       if (past?.conclusion === 'success' && production.conclusion === 'skipped') continue;
-      if (candidate.fullV2Deployment === fullV2Mode && String(run.id) === fullV2AliasStop.runId) {
+      if (candidate.fullV2Deployment === fullV2Mode &&
+        (String(run.id) === fullV2AliasStop.runId || String(run.id) === fullV2TimestampStop.runId)) {
         const descriptor = await auditArtifact(api, run, attempt);
         await validateExecutorApproval(api, { executorSha: run.head_sha, policySha256: candidate.policySha256,
           fullV2Deployment: fullV2Mode }, policy);
-        priorFailedRuns.push(await readFullV2AliasStop(api, candidate, past, attempt, production, descriptor));
+        priorFailedRuns.push(String(run.id) === fullV2AliasStop.runId ?
+          await readFullV2AliasStop(api, candidate, past, attempt, production, descriptor) :
+          await readFullV2TimestampStop(api, candidate, past, attempt, production, descriptor));
         continue;
       }
       if (candidate.receiverDeployment === receiverReleaseMode && String(run.id) === receiverConfigFailureRunId) {

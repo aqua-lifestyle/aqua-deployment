@@ -7,7 +7,8 @@ import { clients, deploy, deploymentHistory, freezeCandidate, releaseKey, standi
   validateDispatchInputs, validateRender, waitFor } from './release-control.mjs';
 import { createGitHubAdmission, validateGitHubAdmission } from './github-evidence.mjs';
 import { fullV2Mode, deployFullV2, validateFullV2Build, verifyFullV2RunAuthority } from './fullv2-release.mjs';
-import { fullV2AliasStop, readFullV2HistoryCheckpoint, readFullV2ReceiverFailure, validateFullV2AliasStop } from './fullv2-execution-evidence.mjs';
+import { fullV2AliasStop, fullV2TimestampStop, readFullV2HistoryCheckpoint, readFullV2ReceiverFailure,
+  validateFullV2AliasStop, validateFullV2TimestampStop } from './fullv2-execution-evidence.mjs';
 import { fullV2Source, fullV2Backend, m60ReceiverDeployId } from './m60-fullv2-preflight.mjs';
 import { heldSettings, m60Handoff } from './m60-fullv2-handoff.mjs';
 import { receiverSourceSha, receiverAssemblySha256 } from './receiver-release.mjs';
@@ -34,7 +35,9 @@ function rehearsal(fault, build = buildIdentity) {
   let tick = 30, artifact = 'M57-M60', selected = false, active = false;
   const before = { id: m60ReceiverDeployId, commit: { id: receiverSourceSha }, status: 'live',
     createdAt: at(0), startedAt: at(2), finishedAt: at(10) };
-  const after = { id: target, commit: { id: fullV2Source }, trigger: 'api', status: 'live', createdAt: at(40), startedAt: at(41), finishedAt: at(49) };
+  const after = { id: target, commit: { id: fullV2Source }, trigger: 'api', status: 'live',
+    createdAt: fault === 'render start before create' ? at(41) : at(40),
+    startedAt: fault === 'render start before create' ? at(40) : at(41), finishedAt: at(49) };
   const response = async (url, opts) => {
     const u = new URL(url), path = u.pathname;
     if (opts.method === 'PUT' || opts.method === 'POST') {
@@ -154,6 +157,13 @@ test('write-blocked release accepts a proven stable alias without legacy job met
   assert.equal(last.rollbackVerified, false);
   assert.equal(Object.hasOwn(last, 'webHostAssemblySha256'), false);
   assert.equal(last.frontendPromotionAuthorized, false);
+});
+
+test('Render may acknowledge start before creation without rejecting the rollout bracket', async () => {
+  const r = rehearsal('render start before create');
+  await r.run();
+  assert.equal(r.audit.at(-1).phase, 'fullv2-backend-verified');
+  assert.equal(r.mutations.length, 2);
 });
 
 test('rejected, ambiguous or unverified operations never retry, repair or touch a frontend alias', async () => {
@@ -312,4 +322,34 @@ test('only the exact authenticated alias-guard failure is recognized as a pre-wr
     { artifact: { ...artifact, digest: 'sha256:' + 'a'.repeat(64) } },
     { bytes: Buffer.concat([Buffer.from('{"phase":"fullv2-selector-requesting"}\n'), bytes]) }])
     assert.throws(() => validate(drift), /FULLV2_ALIAS_STOP_(?:EXECUTION|JOB|AUDIT)_DRIFT/);
+});
+
+test('only the exact authenticated Render timestamp failure is recognized as a pre-write stop', () => {
+  const p = fullV2TimestampStop;
+  const run = { id: Number(p.runId), run_number: p.runNumber, run_attempt: 1, head_sha: p.executorSha, status: 'completed',
+    conclusion: 'failure', event: 'workflow_dispatch', head_branch: 'main', path: '.github/workflows/deploy.yml',
+    repository: { full_name: executorRepository }, head_repository: { full_name: executorRepository },
+    actor: custodian, triggering_actor: custodian };
+  const job = { id: p.productionJobId, run_id: run.id, run_attempt: 1, status: 'completed',
+    name: 'Unattended recovery release', conclusion: 'failure', steps: [
+      { name: 'Revalidate policy, provenance, providers and recovery before automatic deployment', conclusion: 'failure' }
+    ] };
+  const descriptor = { runId: p.runId, runAttempt: p.attempt, sha: p.executorSha, artifactId: p.artifactId };
+  const artifact = { id: p.artifactId, digest: p.archiveDigest };
+  const bytes = Buffer.from('{"phase":"failed","code":"FULLV2_INSTANCE_NOT_BOUND_TO_ROLLOUT","version":4,"repository":"aqua-lifestyle/aqua-lifestyle","sha":"103d9602fd92894ce805a879a3b8c4ed8f7be33a","ciRunId":"47223512921","ciRunAttempt":2,"releaseRunId":"47627022398","releaseRunAttempt":1,"policySha256":"5f21c1b047373432254f08fef94183de20c202ec56261f723f7e16009aa2e196","environment":"production-release","profile":"normal-integrated","renderServiceId":"srv-d9f0k8e1a83c73d8n1b0","vercelProjectId":"prj_6qL1e43KhsWrRshY5GxdmGl3HGMz","vercelTeamId":"team_Hc3BWfhTLfwLzwbgbtaasBUY","executorRepository":"aqua-lifestyle/aqua-deployment","executorSha":"ab202f9bd4d800c40fc97d0c05eaf73228d151e4","fullV2Deployment":"aqgreen-fullv2-v1","qualificationOnly":false}\n');
+  const validate = (d = {}) => validateFullV2TimestampStop(d.candidate ?? qualified, d.run ?? run, d.attempt ?? 1,
+    d.job ?? job, d.descriptor ?? descriptor, d.artifact ?? artifact, d.bytes ?? bytes);
+  const proof = validate();
+  assert.equal(proof.outcome, 'FAILED_PRE_WRITE_STOP');
+  assert.equal(proof.originalConclusion, 'failure');
+  assert.equal(proof.providerWriteInitiated, false);
+  assert.equal(proof.successfulPredecessor, false);
+  assert.equal(proof.continuationAuthorized, false);
+  assert.equal(proof.providerReadback.liveRenderDeployId, 'dep-dc8e6vk9v7es738tjs4g');
+  for (const drift of [{ run: { ...run, id: run.id + 1 } }, { run: { ...run, run_attempt: 2 } }, { attempt: 2 },
+    { candidate: { ...qualified, fullV2Deployment: undefined } }, { candidate: { ...qualified, sha: receiverSourceSha } },
+    { run: { ...run, actor: operator } }, { job: { ...job, id: 1 } },
+    { artifact: { ...artifact, digest: 'sha256:' + 'a'.repeat(64) } },
+    { bytes: Buffer.concat([bytes, bytes]) }])
+    assert.throws(() => validate(drift), /FULLV2_TIMESTAMP_STOP_(?:EXECUTION|JOB|AUDIT)_DRIFT/);
 });
