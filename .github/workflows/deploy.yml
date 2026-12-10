@@ -30,6 +30,7 @@ on:
           - post-normal-backend-frontend-v1
           - aqgreen-m58-m60-qualification-v1
           - aqgreen-m65-m66-qualification-v1
+          - aqgreen-m65-m66-release-v1
           - aqgreen-m57-m60-receiver-v1
           - aqgreen-fullv2-v1
           - aqgreen-verify-live-receiver-v1
@@ -365,7 +366,7 @@ jobs:
         with:
           node-version: 24
       - name: Build reviewed D10 canonical digest helper
-        if: inputs.release_mode == 'post-normal-backend-v1' || inputs.release_mode == 'post-normal-backend-frontend-v1'
+        if: inputs.release_mode == 'post-normal-backend-v1' || inputs.release_mode == 'post-normal-backend-frontend-v1' || inputs.release_mode == 'aqgreen-m65-m66-release-v1'
         run: dotnet build tools/deployment/d10-decision-digest/D10DecisionDigest.csproj --configuration Release
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
         with:

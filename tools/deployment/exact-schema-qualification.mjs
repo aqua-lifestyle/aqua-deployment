@@ -8,16 +8,19 @@ export const exactSchemaMode = 'aqgreen-m58-m60-qualification-v1';
 export const exactSchemaSha = 'd732f1c4e05cf34780aebafa4347ae887bfbfbe5';
 export const exactSchemaCiRun = '46193211676';
 export const m66SchemaMode = 'aqgreen-m65-m66-qualification-v1';
+export const m66ReleaseMode = 'aqgreen-m65-m66-release-v1';
+export const m66IncumbentSha = '73a0faa35bfc7db0e4b9bcd21fc02f25e4345aec';
 const m66Artifacts = Object.freeze([
   Object.freeze({ sha: 'bbd06934a6b7c6ecf164eb2e39944d3bb70c0600', run: '48572182437', id: '16418792862',
     digest: 'sha256:42fd075372834c5afe9f67d8c1eea0ad8ea9b5a79828cb550648a17a7d1f34f5' }),
   Object.freeze({ sha: '5d8db847150742423faafab9d30a944334ce4429', run: '48599414634', id: '16432890508',
     digest: 'sha256:3fc3f1ff2ea18df82ed8be1be4561a3e3b174aa7b6b87c4d6dc586cbf4dd66a3' })
 ]);
-export const exactSchemaModes = Object.freeze([exactSchemaMode, m66SchemaMode]);
+export const exactSchemaModes = Object.freeze([exactSchemaMode, m66SchemaMode, m66ReleaseMode]);
+export const isM66Mode = mode => mode === m66SchemaMode || mode === m66ReleaseMode;
 export function exactSchemaSourceMatches(mode, sha, ciRunId, attempt) {
   return mode === exactSchemaMode ? sha === exactSchemaSha && ciRunId === exactSchemaCiRun :
-    mode === m66SchemaMode && sha === m66Artifacts[1].sha && ciRunId === m66Artifacts[1].run && Number(attempt) === 1;
+    isM66Mode(mode) && sha === m66Artifacts[1].sha && ciRunId === m66Artifacts[1].run && Number(attempt) === 1;
 }
 export const releaseCustodian = Object.freeze({ login: 'aqualifestyleclub', id: 307076734 });
 const failedRunId = '45373150714';
@@ -46,10 +49,13 @@ const time = value => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\
   Date.parse(value) : NaN;
 
 export function validateExactSchemaPurpose(q) {
-  check(q.qualificationOnly === true && q.releaseRunAttempt === 1 &&
+  const release = q.exactSchemaQualification === m66ReleaseMode;
+  check(q.qualificationOnly === !release && q.releaseRunAttempt === 1 &&
     exactSchemaSourceMatches(q.exactSchemaQualification, q.sha, q.ciRunId, q.ciRunAttempt) &&
-    ['backendSuccessor', 'combinedRelease', 'frontendRelease', 'memberRelease', 'prospectiveMode', 'prospectiveRecovery']
-      .every(key => q[key] === undefined), 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
+    ['frontendRelease', 'memberRelease', 'prospectiveMode', 'prospectiveRecovery', 'receiverDeployment', 'fullV2Deployment']
+      .every(key => q[key] === undefined) && (release ? q.backendSuccessor === 'post-normal-backend-v1' &&
+      q.combinedRelease === 'post-normal-backend-frontend-v1' : q.backendSuccessor === undefined && q.combinedRelease === undefined),
+  'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
 }
 
 export const isExactSchemaIncident = (q, runId) => exactSchemaModes.includes(q.exactSchemaQualification) && String(runId) === failedRunId;
@@ -221,7 +227,7 @@ const verifiedM66Artifacts = new WeakSet();
 
 export async function verifyM66ReleaseArtifacts(api, q, readReceipt = readGitHubArtifact) {
   validateExactSchemaPurpose(q);
-  check(q.exactSchemaQualification === m66SchemaMode, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
+  check(isM66Mode(q.exactSchemaQualification), 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   const repository = await api.gh('');
   for (const pin of m66Artifacts) {
     const ci = await api.gh(`/actions/runs/${pin.run}`);
@@ -248,7 +254,7 @@ export function verifyExactSchemaSqlArtifacts(q, sourceDir, {
   readDefinitionDigest = (dir, sha, path) => sha256(readGitBlob(dir, sha, path).bytes), readArtifact = readGitBlob
 } = {}) {
   validateExactSchemaPurpose(q);
-  const m66 = q.exactSchemaQualification === m66SchemaMode;
+  const m66 = isM66Mode(q.exactSchemaQualification);
   const migrations = (m66 ? [m66Migration] : exactSchemaMigrations).map(pin => {
     check(readDefinitionDigest(sourceDir, q.sha, pin.definitionPath) === pin.definitionSha256,
       'EXACT_SCHEMA_MIGRATION_DEFINITION_MISMATCH');
@@ -273,7 +279,7 @@ export function readExactSchemaReadback(q) {
   // Only the exact, owner-approved protected checkout can supply this file.
   // No file is shipped in this PR and there is no dispatch/environment input.
   try {
-    const file = q?.exactSchemaQualification === m66SchemaMode ? 'aqgreen-m65-m66-readback.json' : 'aqgreen-m58-m60-readback.json';
+    const file = isM66Mode(q?.exactSchemaQualification) ? 'aqgreen-m65-m66-readback.json' : 'aqgreen-m58-m60-readback.json';
     const bytes = readFileSync(new URL(`../../governance/${file}`, import.meta.url));
     check(bytes.length <= 32768, 'EXACT_SCHEMA_READBACK_INVALID');
     return JSON.parse(bytes);
@@ -283,9 +289,20 @@ export function readExactSchemaReadback(q) {
   }
 }
 
+const verifiedM66Handoffs = new WeakSet();
+
+export function requireM66ReleaseHandoff(proof, q) {
+  check(verifiedM66Handoffs.has(proof) && proof.mode === m66ReleaseMode && q.exactSchemaQualification === m66ReleaseMode &&
+    proof.sourceSha === q.sha && proof.executorSha === q.executorSha && proof.releaseRunId === q.releaseRunId,
+  'M66_VERIFIED_PRODUCTION_HANDOFF_REQUIRED');
+  return proof;
+}
+
 export function validateExactSchemaReadback(bundle, q, history, sqlPlan, now = Date.now, m66Proof) {
   validateExactSchemaPurpose(q);
-  const m66 = q.exactSchemaQualification === m66SchemaMode;
+  const m66 = isM66Mode(q.exactSchemaQualification);
+  const release = q.exactSchemaQualification === m66ReleaseMode;
+  const hasHandoff = release || m66 && bundle && Object.hasOwn(bundle, 'productionHandoff');
   if (m66) check(verifiedM66Artifacts.has(m66Proof) && m66Proof.sourceSha === q.sha &&
     m66Proof.executorSha === q.executorSha, 'M66_BACKEND_ARTIFACT_REQUIRED');
   check(history?.recordId === incident.recordId && history.runId === failedRunId && history.auditDigest === incident.auditDigest &&
@@ -294,7 +311,7 @@ export function validateExactSchemaReadback(bundle, q, history, sqlPlan, now = D
   'EXACT_SCHEMA_RECONCILED_HISTORY_REQUIRED');
   check(exact(bundle, ['contract', 'sourceSha', 'renderServiceId', 'vercelProjectId', 'vercelTeamId',
     'migrations', 'before', 'compatibility', 'recovery', 'authorization', 'operation', 'after',
-    ...(m66 ? ['releaseArtifacts'] : [])]), 'EXACT_SCHEMA_READBACK_REQUIRED');
+    ...(m66 ? ['releaseArtifacts'] : []), ...(hasHandoff ? ['productionHandoff'] : [])]), 'EXACT_SCHEMA_READBACK_REQUIRED');
   if (m66) check(objectDigest(bundle.releaseArtifacts) === objectDigest(m66Proof.artifacts), 'M66_BACKEND_ARTIFACT_MISMATCH');
   check(verifiedSqlPlans.has(sqlPlan) && sqlPlan.sourceSha === q.sha && sqlPlan.executorSha === q.executorSha,
     'EXACT_SCHEMA_VERIFIED_SQL_REQUIRED');
@@ -358,6 +375,21 @@ export function validateExactSchemaReadback(bundle, q, history, sqlPlan, now = D
     pre <= compat && compat <= approved && rehearsal <= approved && approved < start && start <= complete &&
     complete < post && post <= current && before.apiMappingEvidenceSha256 === after.apiMappingEvidenceSha256,
   'EXACT_SCHEMA_EVIDENCE_ORDER_OR_FRESHNESS_INVALID');
-  return Object.freeze({ mode: q.exactSchemaQualification, readbackSha256: objectDigest(bundle), historySha256: objectDigest(history),
-    migrationPlanSha256, sqlArtifacts: sqlPlan.migrations, outcome: 'SCHEMA_FIRST_EVIDENCE_VERIFIED_FOR_QUALIFICATION_ONLY' });
+  const proof = { mode: q.exactSchemaQualification, readbackSha256: objectDigest(bundle), historySha256: objectDigest(history),
+    migrationPlanSha256, sqlArtifacts: sqlPlan.migrations, outcome: 'SCHEMA_FIRST_EVIDENCE_VERIFIED_FOR_QUALIFICATION_ONLY' };
+  if (!hasHandoff) return Object.freeze(proof);
+  const handoff = bundle.productionHandoff;
+  check(exact(handoff, ['incumbentSha', 'incumbentDeployId', 'afterSha256', 'observedAt', 'observerId',
+    'receiptFenceEvidenceSha256', 'databaseIdentitySha256']) && handoff.incumbentSha === m66IncumbentSha &&
+    /^dep-[a-z0-9]+$/.test(handoff.incumbentDeployId ?? '') && handoff.afterSha256 === objectDigest(after) &&
+    handoff.observedAt === after.observedAt && handoff.observerId === after.observerId &&
+    handoff.databaseIdentitySha256 === after.databaseIdentitySha256 && digest(handoff.receiptFenceEvidenceSha256) &&
+    handoff.receiptFenceEvidenceSha256 !== '0'.repeat(64) &&
+    current - post <= 20 * 60_000, 'M66_LIVE_CUTOVER_HANDOFF_REQUIRED');
+  if (!release) return Object.freeze(proof);
+  const result = Object.freeze({ ...proof, outcome: 'M66_SCHEMA_FIRST_DEPLOYMENT_READY', sourceSha: q.sha,
+    executorSha: q.executorSha, releaseRunId: q.releaseRunId, handoff: Object.freeze({ ...handoff }),
+    successorSchemaSha256: finishSchema, integrityArtifactId: m66Artifacts[1].id, integrityArtifactDigest: m66Artifacts[1].digest });
+  verifiedM66Handoffs.add(result);
+  return result;
 }

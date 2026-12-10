@@ -32,7 +32,7 @@ import { memberPolicy, memberPolicyDigest, memberRuntimeSettings, MemberReleaseD
   validateMemberContinuation, validateMemberIdentity, verifyMemberSource, verifyMemberAuthority, validateMemberReceipt, deployMemberRelease } from './member-release.mjs';
 import { approvedSchemaReadback, validSchemaPolicy, verifySchemaFirst, validateMigrationDelta,
   SchemaFirstDenied, isCleanStartSchemaKind, completedMigration55PolicyKind } from './commission-schema-first.mjs';
-import { exactSchemaModes, exactSchemaSourceMatches, m66SchemaMode, verifyM66ReleaseArtifacts, releaseCustodian, validateExactSchemaPurpose,
+import { exactSchemaModes, exactSchemaSourceMatches, isM66Mode, m66ReleaseMode, verifyM66ReleaseArtifacts, releaseCustodian, validateExactSchemaPurpose,
   exactSchemaHistoryRunIds, reconcileExactSchemaHistory, reconcileReceiverPriorHistory,
   readExactSchemaReadback, validateExactSchemaReadback,
   verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
@@ -205,7 +205,7 @@ export async function validateExecutorApproval(api, identity, policy = standingP
   'EXECUTOR_ADMINISTRATOR_APPROVAL_REQUIRED');
   if (identity.exactSchemaQualification !== undefined) requireThat(pr.merged_by.id === releaseCustodian.id &&
     pr.merged_by.login === releaseCustodian.login, 'EXACT_SCHEMA_CUSTODIAN_MERGE_REQUIRED');
-  const m66 = identity.exactSchemaQualification === m66SchemaMode;
+  const m66 = isM66Mode(identity.exactSchemaQualification);
   if (identity.fullV2Deployment !== undefined || m66) {
     const reviews = await api.executor(`/pulls/${pr.number}/reviews?per_page=100`);
     const eligibleReviewers = m66 ? [releaseCustodian] : policy.authorization.administrators;
@@ -235,7 +235,7 @@ export function validateDispatchInputs(inputs) {
   'EXECUTOR_INPUT_INVALID');
   const prospectiveMode = inputs.prospective_mode ?? 'none';
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode), 'EXECUTOR_INPUT_INVALID');
-  if (exactSchemaModes.includes(releaseMode)) requireThat((mode === true || mode === 'true') && prospectiveMode === 'none' &&
+  if (exactSchemaModes.includes(releaseMode)) requireThat((mode === true || mode === 'true') === (releaseMode !== m66ReleaseMode) && prospectiveMode === 'none' &&
     exactSchemaSourceMatches(releaseMode, inputs.sha, inputs.ci_run_id, inputs.ci_run_attempt), 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   if (releaseMode === receiverReleaseMode) requireThat((mode === false || mode === 'false') &&
     prospectiveMode === 'none' && inputs.sha === receiverSourceSha, 'RECEIVER_RELEASE_SCOPE_REQUIRED');
@@ -340,7 +340,7 @@ export function freezeCandidate(qualified, env, policy = standingPolicy, qualifi
       { frontendRelease: qualified.sha === frontendSuccessorCandidateSha ?
         frontendReleaseRecordDigest : frontendReleaseMode } : {}),
     ...(releaseMode === backendSuccessorMode ? { backendSuccessor: backendSuccessorMode } : {}),
-    ...(releaseMode === combinedMode ?
+    ...([combinedMode, m66ReleaseMode].includes(releaseMode) ?
       { backendSuccessor: backendSuccessorMode, combinedRelease: combinedMode } : {}),
     ...(external ? { executorRepository: execution.repository, executorSha: env.GITHUB_SHA } : {}), releaseRunId: env.GITHUB_RUN_ID,
     releaseRunAttempt: Number(env.GITHUB_RUN_ATTEMPT), policySha256: policyDigest(policy), ...targetIdentity };
@@ -1660,12 +1660,24 @@ export async function deploymentHistory(api, provider) {
   throw new ReleaseFailure('PROVIDER_HISTORY_INVENTORY_TOO_LARGE');
 }
 
+async function exactSchemaEvidence(api, q, plan, options, env) {
+  if (q.exactSchemaQualification === undefined) return null;
+  const readback = options.exactSchemaReadback ?? readExactSchemaReadback(q);
+  requireThat(readback, 'EXACT_SCHEMA_READBACK_REQUIRED');
+  return validateExactSchemaReadback(readback, q, plan.exactHistoricalReconciliation,
+    verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now,
+    isM66Mode(q.exactSchemaQualification) ? await verifyM66ReleaseArtifacts(api, q) : undefined);
+}
+
+const withExactEvidence = (value, proof) => proof ? { ...value, exactSchemaEvidence: proof } : value;
+
 export async function deploy(api, qualified, policy, report, options = {}) {
   validateReleaseIdentity(qualified);
   requireThat(qualified.qualificationOnly === false, 'QUALIFICATION_ONLY_CANNOT_DEPLOY');
   policyDigest(policy); // Explicit mode selection; signed bundles never select a fallback.
   const readSource = options.readSourceDigest ?? (path => gitSourceDigest(options.env?.SOURCE_DIR, qualified.sha, path));
-  const evidence = await verifyGitHubEvidence(api, qualified, policy, readSource, options.now);
+  const m66Handoff = await exactSchemaEvidence(api, qualified, options.evidencePlan, options, options.env ?? process.env);
+  const evidence = withExactEvidence(await verifyGitHubEvidence(api, qualified, policy, readSource, options.now), m66Handoff);
   validateGitHubAdmission(options.admissionReceipt, qualified, policy, evidence, options.now);
   await validateAdmissionJob(api, qualified);
   let guard = async () => {
@@ -1683,7 +1695,7 @@ export async function deploy(api, qualified, policy, report, options = {}) {
   const plan = options.evidencePlan;
   requireThat(plan && plan.policySha256 === qualified.policySha256, 'FROZEN_EVIDENCE_PLAN_REQUIRED');
   const currentPlan = await evidencePlan(api, qualified, policy);
-  requireThat(objectDigest(currentPlan) === objectDigest(plan),
+  requireThat(objectDigest(withExactEvidence(currentPlan, m66Handoff)) === objectDigest(plan),
     'RELEASE_EVIDENCE_PLAN_CHANGED');
   if (qualified.fullV2Deployment !== undefined) {
     await verifyFullV2Admission(api, qualified, options.fullV2Build, currentPlan, qualify);
@@ -1791,7 +1803,7 @@ export async function deploy(api, qualified, policy, report, options = {}) {
       validateAdmission: () => validateGitHubAdmission(options.admissionReceipt, qualified, policy, evidence, options.now) });
   }
   if (qualified.backendSuccessor !== undefined) {
-    return deployBackendSuccessorRelease(api, qualified, report, { ...options, guard, targets, plan,
+    return deployBackendSuccessorRelease(api, qualified, report, { ...options, guard, targets, plan, m66Handoff,
       policy, evidence, validateRender, validateVercel, validateHealth, validateBaselineReceipt,
       deploymentHistory, waitFor, releaseKey,
       validateAdmission: () => validateGitHubAdmission(options.admissionReceipt, qualified, policy, evidence, options.now) });
@@ -2463,10 +2475,7 @@ export async function main(env, options = {}) {
     const receiverMode = validateReceiverAdmissionPlan(q, plan, receiverBuild);
     const isFullV2 = q.fullV2Deployment !== undefined;
     if (isFullV2) await verifyFullV2Admission(api, q, JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')), plan, qualify);
-    const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
-      options.exactSchemaReadback ?? readExactSchemaReadback(q), q, plan.exactHistoricalReconciliation,
-      verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now,
-      q.exactSchemaQualification === m66SchemaMode ? await verifyM66ReleaseArtifacts(api, q) : undefined) : null;
+    const exactProof = await exactSchemaEvidence(api, q, plan, options, env);
     const schemaProof = !receiverMode && !isFullV2 && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;
@@ -2477,10 +2486,10 @@ export async function main(env, options = {}) {
     if (!receiverMode && !isFullV2 && q.memberRelease === undefined && q.backendSuccessor === undefined &&
       !q.qualificationOnly && !plan.baseline && !prospectiveProof)
       validateFirstReleaseRecovery(options.recoveryReadback ?? approvedRecoveryReadback, q, policy, options.now, schemaProof);
-    const receipt = createGitHubAdmission(q, policy, exactProof ? { ...evidence, exactSchemaEvidence: exactProof } : evidence, options.now);
+    const receipt = createGitHubAdmission(q, policy, withExactEvidence(evidence, exactProof), options.now);
     requireThat(typeof env.AQUA_ADMISSION_RECEIPT_OUTPUT === 'string', 'ADMISSION_OUTPUT_REQUIRED');
     writeFileSync(env.AQUA_ADMISSION_RECEIPT_OUTPUT, JSON.stringify(receipt) + '\n', { flag: 'wx', mode: 0o600 });
-    writeFileSync(`${env.CANDIDATE_DIR}/evidence-plan.json`, JSON.stringify(exactProof ? { ...plan, exactSchemaEvidence: exactProof } : plan) + '\n');
+    writeFileSync(`${env.CANDIDATE_DIR}/evidence-plan.json`, JSON.stringify(withExactEvidence(plan, exactProof)) + '\n');
     report({ phase: 'admitted', authorizationId: receipt.authorizationId, evidenceSha256: receipt.evidenceSha256,
       inventorySha256: evidence.inventorySha256, evidenceArtifactId: evidence.artifact.id });
     appendFileSync(env.GITHUB_OUTPUT, `baseline-artifact-id=${plan.baseline?.artifactId ?? ''}\n` +
@@ -2490,19 +2499,20 @@ export async function main(env, options = {}) {
   let admissionReceipt;
   try { admissionReceipt = JSON.parse(readFileSync(env.AQUA_ADMISSION_RECEIPT_FILE, 'utf8')); }
   catch { throw new ReleaseFailure('ADMISSION_RECEIPT_MISMATCH'); }
-  validateGitHubAdmission(admissionReceipt, q, policy, evidence, options.now);
   await validateAdmissionJob(api, q);
   validatePolicy(q, env, policy);
   await validateInfrastructure(api, q, policy);
   await validateCandidateProvenance(api, q);
   const plan = await evidencePlan(api, q, policy);
+  const exactProof = await exactSchemaEvidence(api, q, plan, options, env);
+  validateGitHubAdmission(admissionReceipt, q, policy, withExactEvidence(evidence, exactProof), options.now);
   let admittedPlan;
   try { admittedPlan = JSON.parse(readFileSync(`${env.CANDIDATE_DIR}/evidence-plan.json`, 'utf8')); }
   catch { throw new ReleaseFailure('FROZEN_EVIDENCE_PLAN_REQUIRED'); }
-  requireThat(objectDigest(admittedPlan) === objectDigest(plan), 'RELEASE_EVIDENCE_PLAN_CHANGED');
-  await deploy(api, q, policy, report, { env, evidencePlan: plan, admissionReceipt,
+  requireThat(objectDigest(admittedPlan) === objectDigest(withExactEvidence(plan, exactProof)), 'RELEASE_EVIDENCE_PLAN_CHANGED');
+  await deploy(api, q, policy, report, { env, evidencePlan: admittedPlan, admissionReceipt,
     readSourceDigest: readSource, now: options.now,
-    schemaReadback: options.schemaReadback,
+    schemaReadback: options.schemaReadback, exactSchemaReadback: options.exactSchemaReadback,
     recoveryReadback: options.recoveryReadback,
     receiverBuild: q.receiverDeployment !== undefined ? JSON.parse(readFileSync(env.RECEIVER_BUILD_FILE, 'utf8')) : undefined,
     fullV2Build: q.fullV2Deployment !== undefined ? JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')) : undefined,

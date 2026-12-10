@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { createGitHubAdmission, objectDigest, validateGitHubAdmission } from './github-evidence.mjs';
+import { createGitHubAdmission, objectDigest, sha256, validateGitHubAdmission } from './github-evidence.mjs';
 import { deploy, freezeCandidate, standingPolicy, targets, validateDispatchInputs, validateExecutorApproval } from './release-control.mjs';
 import { exactSchemaCiRun, exactSchemaHistoryRunIds, exactSchemaMigrations, exactSchemaMode, exactSchemaSha, isExactSchemaIncident,
   reconcileExactSchemaHistory, reconcileExactSchemaIncident, validateExactSchemaPriorEffects, validateExactSchemaReadback,
   reconcileReceiverPriorHistory, verifyExactSchemaSqlArtifacts, m66SchemaMode, verifyM66ReleaseArtifacts,
-  readExactSchemaReadback } from './exact-schema-qualification.mjs';
+  readExactSchemaReadback, m66ReleaseMode, m66IncumbentSha, requireM66ReleaseHandoff } from './exact-schema-qualification.mjs';
+import { deployBackendSuccessorRelease } from './backend-successor-release.mjs';
+import { normalRuntimeSettings } from './runtime-readiness.mjs';
 import { validateFailedSuccessorRenderRecord, validateHistoricalContext, validateInterruptedSuccessorRecord } from './historical-release-reconciliation.mjs';
 import { receiverReleaseMode, receiverSourceSha } from './receiver-release.mjs';
 import { runnerEnv } from './fixtures/provider.mjs';
@@ -225,6 +227,50 @@ test('M66 binds the exact release, SQL bytes, ordered ledger, cutover and recove
   changed = structuredClone(readback);
   changed.operation.operatorId = changed.after.observerId;
   assert.throws(() => check(changed), /EXACT_SCHEMA_MIGRATION_COMPLETION_REQUIRED/);
+
+  const release = freezeCandidate({ ...source, sha: input.sha, ciRunId: input.ci_run_id }, runnerEnv(), standingPolicy, false, m66ReleaseMode);
+  assert.equal(validateDispatchInputs({ ...input, release_mode: m66ReleaseMode, qualification_only: false }).releaseMode, m66ReleaseMode);
+  assert.throws(() => validateDispatchInputs({ ...input, release_mode: m66ReleaseMode }), /EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED/);
+  const releaseArtifacts = await verifyM66ReleaseArtifacts(api, release, readReceipt);
+  const releaseSql = verifyExactSchemaSqlArtifacts(release, 'synthetic-source', { readArtifact: readProof, readDefinitionDigest });
+  const releaseHistory = { ...proof, purpose: m66ReleaseMode };
+  const qualify = (record, clock = now) => validateExactSchemaReadback(record, release, releaseHistory, releaseSql, clock, releaseArtifacts);
+  assert.throws(() => qualify(readback), /EXACT_SCHEMA_READBACK_REQUIRED/);
+  const production = { ...readback, productionHandoff: { incumbentSha: m66IncumbentSha, incumbentDeployId: 'dep-heldincumbent',
+    afterSha256: objectDigest(readback.after), observedAt: readback.after.observedAt, observerId: readback.after.observerId,
+    receiptFenceEvidenceSha256: h('9'), databaseIdentitySha256: readback.after.databaseIdentitySha256 } };
+  assert.equal(check(production).outcome, 'SCHEMA_FIRST_EVIDENCE_VERIFIED_FOR_QUALIFICATION_ONLY');
+  const handoff = qualify(production);
+  assert.equal(requireM66ReleaseHandoff(handoff, release).outcome, 'M66_SCHEMA_FIRST_DEPLOYMENT_READY');
+  assert.throws(() => requireM66ReleaseHandoff({ ...handoff }, release), /M66_VERIFIED_PRODUCTION_HANDOFF_REQUIRED/);
+  assert.throws(() => qualify({ ...production, productionHandoff: { ...production.productionHandoff, afterSha256: h('0') } }),
+    /M66_LIVE_CUTOVER_HANDOFF_REQUIRED/);
+  assert.throws(() => qualify(production, () => Date.parse(at(47))), /M66_LIVE_CUTOVER_HANDOFF_REQUIRED/);
+  await assert.rejects(deployBackendSuccessorRelease(new Proxy({}, { get: () => assert.fail('must not access provider') }),
+    release, () => {}, { m66Handoff: { ...handoff } }), /M66_VERIFIED_PRODUCTION_HANDOFF_REQUIRED/);
+  const servicePath = `/services/${targets.render.id}`;
+  const decision = Buffer.from(JSON.stringify({ contractVersion: 'AQGreenD10CutoverV2', decisionId: 'SYNTHETIC-M66-TEST',
+    requiredSchemaDigest: h('1'), requiredAssemblyDigest: h('2'), requiredRuntimeAssemblyDigest: h('3'),
+    requiredDatabaseIdentityDigest: handoff.handoff.databaseIdentitySha256, requiredConfigurationDigest: h('4') }));
+  const settings = { ...Object.fromEntries(Object.entries(normalRuntimeSettings).map(([key, values]) => [key, values[0]])),
+    Deployment__BuildId: m66IncumbentSha,
+    App__AQGreenV2__Commissioning__DecisionPath: 'environment:App:AQGreenV2:Commissioning:DecisionJsonBase64',
+    App__AQGreenV2__Commissioning__DecisionJsonBase64: decision.toString('base64'),
+    App__AQGreenV2__Commissioning__DecisionSha256: sha256(decision) };
+  const provider = { render: async (path, body) => {
+    assert.equal(body, undefined, 'an unheld incumbent must stop before provider writes');
+    if (path === servicePath) return { serviceDetails: { plan: 'starter', buildPlan: 'starter', numInstances: 1,
+      region: 'frankfurt', maintenanceMode: { enabled: false } } };
+    const key = path.slice(`${servicePath}/env-vars/`.length);
+    return { key, value: settings[key] };
+  }, health: async () => ({ status: 200, recovery: null, body: { result: { status: 'Healthy', environment: 'Production',
+    buildId: m66IncumbentSha, databaseStatus: 'Healthy', redisStatus: 'Healthy', dataProtectionKeyStoreStatus: 'Healthy',
+    paymentAvailability: 'Available' } } }) };
+  await assert.rejects(deployBackendSuccessorRelease(provider, release, () => {}, {
+    m66Handoff: handoff, evidencePlan: {}, targets, now, guard: async () => {}, validateRender: () => {},
+    validateHealth: () => {}, verifyDecisionContract: () => {},
+    deploymentHistory: async () => [{ id: handoff.handoff.incumbentDeployId, status: 'live', commit: { id: m66IncumbentSha } }]
+  }), /M66_INCUMBENT_HOLD_UNVERIFIED/);
 });
 
 test('exact schema path cannot select a production, retry, unrelated source, or prospective mode', () => {
