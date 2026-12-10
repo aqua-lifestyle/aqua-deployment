@@ -11,6 +11,7 @@
 import { execFileSync } from 'node:child_process';
 import { objectDigest, sha256, validateArtifact, readGitHubArtifact } from './github-evidence.mjs';
 import { normalRuntimeSettings } from './runtime-readiness.mjs';
+import { m66IncumbentSha, m66ReleaseMode, requireM66ReleaseHandoff, validateExactSchemaPurpose } from './exact-schema-qualification.mjs';
 import { deployCombinedFrontendPhase, verifyFrontendIncumbent } from './frontend-release.mjs';
 import { validateFailedFrontendRecord } from './failed-frontend-release.mjs';
 import { canonicalDecisionDigest, verifyDecisionContract } from './d10-decision-digest.mjs';
@@ -54,7 +55,7 @@ const additiveStatements = new Set(['CreateTable', 'CreateIndex', 'AddColumn', '
   'AddPrimaryKey', 'CreateSchema', 'EnsureSchema']);
 const identityKeys = ['version', 'repository', 'sha', 'ciRunId', 'ciRunAttempt', 'releaseRunId',
   'releaseRunAttempt', 'policySha256', 'environment', 'profile', 'renderServiceId',
-  'vercelProjectId', 'vercelTeamId', 'executorRepository', 'executorSha', 'backendSuccessor'];
+  'vercelProjectId', 'vercelTeamId', 'executorRepository', 'executorSha', 'backendSuccessor', 'exactSchemaQualification'];
 const baselineSequence = ['evidence-selected', 'backend-baseline-selected', 'backend-decision-verified',
   'backend-classified', 'backend-successor-staging', 'backend-successor-staged', 'backend-render-requesting',
   'backend-render-requested', 'backend-render-ready', 'backend-deployed'];
@@ -198,12 +199,12 @@ const healthObservation = response => {
   return Object.fromEntries(healthObservationKeys.map(key => [key, body[key]]));
 };
 
-const validateHealthObservation = (evidence, sha) => {
+const validateHealthObservation = (evidence, sha, payment = 'Available') => {
   check(evidence && typeof evidence === 'object' && !Array.isArray(evidence) &&
     Object.keys(evidence).sort().join() === [...healthObservationKeys].sort().join() &&
     evidence.status === 'Healthy' && evidence.buildId === sha && evidence.environment === 'Production' &&
     evidence.databaseStatus === 'Healthy' && evidence.redisStatus === 'Healthy' &&
-    evidence.dataProtectionKeyStoreStatus === 'Healthy' && evidence.paymentAvailability === 'Available',
+    evidence.dataProtectionKeyStoreStatus === 'Healthy' && evidence.paymentAvailability === payment,
   'BACKEND_AUDIT_PROVIDER_IDENTITY_MISMATCH');
 };
 
@@ -213,6 +214,10 @@ export function validateBackendSuccessorIdentity(q) {
     q.memberRelease === undefined && q.frontendRelease === undefined &&
     q.prospectiveMode === undefined && q.prospectiveRecovery === undefined,
   'BACKEND_RELEASE_IDENTITY_MISMATCH');
+  if (q.exactSchemaQualification !== undefined) {
+    check(q.exactSchemaQualification === m66ReleaseMode, 'BACKEND_RELEASE_IDENTITY_MISMATCH');
+    validateExactSchemaPurpose(q);
+  }
 }
 
 // Additive-only Up() scan of an added migration source file. A missing or
@@ -248,6 +253,7 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
   const first = rows[0], baseline = rows[1], decision = rows[2], classified = rows[3],
     ready = rows[8], last = rows.at(-1);
   validateBackendSuccessorIdentity({ ...first, qualificationOnly: false });
+  const m66 = first.exactSchemaQualification === m66ReleaseMode;
   check(first.backendSuccessor === backendSuccessorMode && first.memberRelease === undefined &&
     first.frontendRelease === undefined && first.releaseRunAttempt === 1 &&
     first.releaseRunId === descriptor.runId && first.releaseRunAttempt === descriptor.runAttempt &&
@@ -263,11 +269,11 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
     baseline.baselineRenderSha === decision.baselineRenderSha &&
     decision.predecessorBuildId === baseline.baselineRenderSha &&
     baseline.servingRenderDeployId === baseline.baselineRenderDeployId &&
-    baseline.paymentAvailability === 'Available' &&
+    baseline.paymentAvailability === (m66 ? 'Held' : 'Available') &&
     baseline.paymentAvailability === decision.paymentAvailability &&
-    baseline.paymentAvailability === last.paymentAvailability,
+    last.paymentAvailability === 'Available',
   'BACKEND_AUDIT_PROVIDER_IDENTITY_MISMATCH');
-  validateHealthObservation(baseline.healthObservation, baseline.baselineRenderSha);
+  validateHealthObservation(baseline.healthObservation, baseline.baselineRenderSha, baseline.paymentAvailability);
   check(nonzeroHash(baseline.providerConfigurationSha256), 'BACKEND_AUDIT_PROVIDER_IDENTITY_MISMATCH');
   // A reconciled first-combined baseline must re-derive from the same
   // digest-pinned record that authenticated the live deployment at admission.
@@ -292,7 +298,9 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
   check(decision.baselineRenderSha === baseline.baselineRenderSha &&
     decision.predecessorBuildId === baseline.baselineRenderSha,
   'BACKEND_AUDIT_DECISION_MISMATCH');
-  check(classified.schemaTransition === (rows.length === 18 ? 'additive' : 'none') &&
+  check((!m66 || rows.length === 10 && baseline.baselineRenderSha === m66IncumbentSha && nonzeroHash(classified.m66ReadbackSha256) &&
+    nonzeroHash(classified.m66AfterSha256) && nonzeroHash(last.m66RuntimeReadinessSha256)) &&
+    classified.schemaTransition === (m66 ? 'schema-first' : rows.length === 18 ? 'additive' : 'none') &&
     (classified.schemaTransition === 'none' || classified.migrationFiles > 0) &&
     classified.backendFiles > 0 && Number.isInteger(classified.frontendFiles) &&
     classified.frontendFiles >= 0 && hashPattern.test(classified.sourceDeltaSha256 ?? '') &&
@@ -310,7 +318,7 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
   const stagedRows = rows.filter(row => row.phase.endsWith('staged'));
   check(stagingRows.length === stagedRows.length && [1, 2].includes(stagingRows.length) &&
     stagingRows.every((row, index) => hashPattern.test(row.payloadPinSha256 ?? '') &&
-      row.stagedSchemaTransition === (index === 0 ? 'none' : 'additive') &&
+      row.stagedSchemaTransition === (m66 ? 'schema-first' : index === 0 ? 'none' : 'additive') &&
       ['backend-successor-staging', 'backend-successor-restart-staging'].includes(row.phase)) &&
     stagedRows.every((row, index) => row.payloadPinSha256 === stagingRows[index].payloadPinSha256) &&
     stagingRows.at(-1).stagedSchemaTransition === classified.schemaTransition &&
@@ -354,6 +362,8 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
     last.payloadPinSha256 === stagingRows.at(-1).payloadPinSha256,
   'BACKEND_AUDIT_PROVIDER_IDENTITY_MISMATCH');
   validateHealthObservation(successorEvidence.healthObservation, first.sha);
+  if (m66) check(last.m66RuntimeReadinessSha256 === objectDigest({ ...successorEvidence.healthObservation,
+    aqGreenOperationalReadiness: 'Ready' }), 'BACKEND_AUDIT_PROVIDER_IDENTITY_MISMATCH');
   return { ...descriptor, sha: first.sha, ciRunId: first.ciRunId, ciRunAttempt: first.ciRunAttempt,
     renderDeployId: last.renderDeployId, renderSha: last.renderSha,
     schemaTransition: classified.schemaTransition, backendSuccessor: first.backendSuccessor,
@@ -362,6 +372,7 @@ export function validateBackendSuccessorReceipt(rows, descriptor, targets) {
 
 export async function deployBackendSuccessorRelease(api, q, report, options) {
   validateBackendSuccessorIdentity(q);
+  const m66 = q.exactSchemaQualification === m66ReleaseMode ? requireM66ReleaseHandoff(options.m66Handoff, q) : null;
   check(q.qualificationOnly === false && q.releaseRunAttempt === 1 && !options.receiptRows &&
     options.evidencePlan && !options.evidencePlan.resume &&
     (options.evidencePlan.backendReleases ?? []).every(row => row.sha !== q.sha) &&
@@ -405,6 +416,7 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   const decisionPin = await readEnvVar(decisionPinKey);
   const decisionInspection = inspectCommissioningDecision(decisionBytes, decisionPin);
   const decision = assertCommissioningDecision(decisionInspection);
+  if (m66) check(decision.requiredDatabaseIdentityDigest === m66.handoff.databaseIdentitySha256, 'M66_LIVE_DATABASE_IDENTITY_MISMATCH');
   (options.verifyDecisionContract ?? verifyDecisionContract)(options.env?.SOURCE_DIR, q.sha);
   const predecessorDecisionDigest = canonicalDecisionDigest(decisionBytes);
   const verifyDecisionBinding = async () => {
@@ -442,6 +454,8 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   assertCommissionedDeploymentHistory(historyInspection);
   const live = historyInspection.live;
   const baselineSha = live[0].commit?.id;
+  if (m66) check(baselineSha === m66.handoff.incumbentSha && live[0].id === m66.handoff.incumbentDeployId,
+    'M66_INCUMBENT_DEPLOYMENT_MISMATCH');
   assertCommissionedBuildIdentity(inspectCommissionedBuildIdentity(predecessorBuildId, baselineSha));
   // For the first combined successor, the authenticated full-release receipt
   // identifies the commissioned Render deployment, not merely its commit. A
@@ -467,8 +481,22 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   }
   const health = await api.health();
   const healthInspection = inspectCommissionedHealth(health, baselineSha, validateHealth);
-  assertCommissionedHealth(healthInspection);
   const state = (health.body.result ?? health.body).paymentAvailability;
+  const checkHeldIncumbent = async (currentHealth) => {
+    currentHealth ??= await api.health();
+    const inspection = inspectCommissionedHealth(currentHealth, baselineSha, validateHealth);
+    const { paymentAvailable, ...heldChecks } = inspection.checks;
+    check(Object.values(heldChecks).every(Boolean) &&
+      (currentHealth.body?.result ?? currentHealth.body)?.paymentAvailability === 'Held' &&
+      (options.now ?? Date.now)() - Date.parse(m66.handoff.observedAt) <= 20 * 60_000,
+      'M66_INCUMBENT_HOLD_UNVERIFIED');
+    const current = await deploymentHistory(api, 'render');
+    assertCommissionedDeploymentHistory(inspectCommissionedDeploymentHistory(current));
+    check(current.filter(row => row.status === 'live').every(row =>
+      row.id === m66.handoff.incumbentDeployId && row.commit?.id === baselineSha), 'M66_INCUMBENT_DEPLOYMENT_MISMATCH');
+  };
+  if (m66) await checkHeldIncumbent(health);
+  else assertCommissionedHealth(healthInspection);
   const baselineHealthObservation = healthObservation(health);
   const compare = await api.gh(`/compare/${baselineSha}...${q.sha}`);
   const frontendPrefix = `${targets.vercel.rootDirectory}/`;
@@ -498,7 +526,14 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
     addedPaths.has(file.filename.replace(/\.Designer\.cs$/, '.cs')) :
     !file.filename.endsWith('DbContextModelSnapshot.cs')),
   'BACKEND_SCHEMA_DELTA_UNAUTHORIZED');
-  const schemaTransition = addedMigrations.length > 0 ? 'additive' : 'none';
+  const schemaTransition = m66 ? 'schema-first' : addedMigrations.length > 0 ? 'additive' : 'none';
+  if (m66) {
+    const [pin] = m66.sqlArtifacts;
+    check(addedMigrations.length === 1 && addedMigrations[0].filename === pin.definitionPath &&
+      migrationFiles.length === 2 && migrationFiles.some(file => file.filename === `${migrationsPath}AqualLifeStyleDbContextModelSnapshot.cs` && file.status === 'modified') &&
+      sha256(Buffer.from(readMigrationSource(sourceDir, q.sha, pin.definitionPath))) === pin.definitionSha256,
+    'BACKEND_SCHEMA_DELTA_UNAUTHORIZED');
+  }
   if (schemaTransition === 'additive') {
     check(typeof sourceDir === 'string' && sourceDir.length > 0, 'BACKEND_SCHEMA_DELTA_UNAUTHORIZED');
     for (const file of addedMigrations) {
@@ -521,6 +556,8 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
     integrity = JSON.parse((await readGitHubArtifact(api, 'source', descriptor,
       'backend-successor-integrity.json')).toString('utf8'));
   } catch { throw new BackendSuccessorReleaseDenied('BACKEND_INTEGRITY_EVIDENCE_UNAVAILABLE'); }
+  if (m66) check(descriptor.id === m66.integrityArtifactId && descriptor.digest === m66.integrityArtifactDigest &&
+    integrity?.successorSchemaSha256 === m66.successorSchemaSha256, 'M66_BACKEND_ARTIFACT_MISMATCH');
   check(integrity && typeof integrity === 'object' && !Array.isArray(integrity) &&
     Object.keys(integrity).sort().join() === ['contract', 'repository', 'sha', 'ciRunId', 'ciRunAttempt',
       ...successorDigestKeys].sort().join() &&
@@ -548,6 +585,7 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
     predecessorBuildId, baselineRenderSha: baselineSha, paymentAvailability: state });
   audit({ phase: 'backend-classified', schemaTransition, backendFiles: backendFiles.length,
     frontendFiles: frontendFiles.length, migrationFiles: migrationFiles.length, sourceDeltaSha256,
+    ...(m66 ? { m66ReadbackSha256: m66.readbackSha256, m66AfterSha256: m66.handoff.afterSha256 } : {}),
     integrityArtifactId: descriptor.id, integrityArtifactSha256: descriptor.digest.slice(7), ...integrity });
   // Qualify the *current* Vercel incumbent, project, public inputs and alias
   // before staging either Render variable. The frontend phase repeats these
@@ -562,10 +600,10 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
       predecessorRuntimeAssemblySha256: decision.requiredRuntimeAssemblyDigest,
       predecessorDatabaseIdentitySha256: decision.requiredDatabaseIdentityDigest,
       predecessorBuildId, successorRevisionSha256: q.sha,
-      successorSchemaSha256: transition === 'additive' ? integrity.successorSchemaSha256 : decision.requiredSchemaDigest,
+      successorSchemaSha256: transition === 'none' ? decision.requiredSchemaDigest : integrity.successorSchemaSha256,
       successorAssemblySha256: integrity.successorAssemblySha256,
       successorApplicationSha256: integrity.successorApplicationSha256,
-      successorCoreSha256: integrity.successorCoreSha256, schemaTransition: transition,
+      successorCoreSha256: integrity.successorCoreSha256, schemaTransition: transition === 'schema-first' ? 'additive' : transition,
       releaseRunId: Number(q.releaseRunId), releaseRunAttempt: q.releaseRunAttempt,
       ciRunId: Number(q.ciRunId), ciRunAttempt: q.ciRunAttempt,
       executorSha256: sha256(Buffer.from(q.executorSha, 'utf8')) };
@@ -590,13 +628,15 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   // The runtime is booted once on the unchanged schema ('none') so the Render
   // one-off job can run the candidate's own migrator binary from a healthy
   // release; the additive restart then flips the accepted transition.
-  const initialStage = await stage('backend-successor-staging', 'backend-successor-staged', 'none');
+  if (m66) await checkHeldIncumbent();
+  const initialStage = await stage('backend-successor-staging', 'backend-successor-staged', m66 ? 'schema-first' : 'none');
   let finalPin = initialStage.pin;
   // 4. Deploy the qualified candidate revision.
   await guard();
   clock();
   options.validateAdmission();
   await verifyDecisionBinding();
+  if (m66) await checkHeldIncumbent();
   audit({ phase: 'backend-render-requesting' });
   const requested = await api.render(`${servicePath}/deploys`,
     { commitId: q.sha, clearCache: 'do_not_clear' });
@@ -655,7 +695,9 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   const endHealth = await api.health();
   try { validateHealth(endHealth, q.sha); }
   catch { throw new BackendSuccessorReleaseDenied('BACKEND_DEPLOYMENT_UNVERIFIABLE'); }
-  check((endHealth.body.result ?? endHealth.body).paymentAvailability === state,
+  const expectedPayment = m66 ? 'Available' : state;
+  check((endHealth.body.result ?? endHealth.body).paymentAvailability === expectedPayment &&
+    (!m66 || (endHealth.body.result ?? endHealth.body).aqGreenOperationalReadiness === 'Ready'),
     'BACKEND_DEPLOYMENT_UNVERIFIABLE');
   const endHealthObservation = healthObservation(endHealth);
   let finalProviderConfigurationSha256;
@@ -663,17 +705,20 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
   catch { throw new BackendSuccessorReleaseDenied('BACKEND_DEPLOYMENT_UNVERIFIABLE'); }
   check(finalProviderConfigurationSha256 === baselineProviderConfigurationSha256,
     'BACKEND_DEPLOYMENT_UNVERIFIABLE');
+  if (m66) await verifyDecisionBinding();
   const successorEvidence = { healthObservation: endHealthObservation,
     providerConfigurationSha256: finalProviderConfigurationSha256,
     commissioningDecisionSha256: sha256(decisionBytes), qualifiedBuildSha: q.sha,
     integrityArtifactSha256: descriptor.digest.slice(7),
     successorAssemblyArtifactSha256: integrity.successorAssemblySha256 };
   check(await api.web() === 200, 'WEB_READINESS_FAILED');
-  const proxy = await api.webHealth(q.sha, state);
-  check(proxy?.status === 'Healthy' && proxy.buildId === q.sha && proxy.paymentAvailability === state,
+  const proxy = await api.webHealth(q.sha, expectedPayment);
+  check(proxy?.status === 'Healthy' && proxy.buildId === q.sha && proxy.paymentAvailability === expectedPayment,
     'BACKEND_DEPLOYMENT_UNVERIFIABLE');
   audit({ phase: 'backend-deployed', renderDeployId: finalDeployId, renderSha: q.sha,
-    paymentAvailability: state, successorEvidence, payloadPinSha256: finalPin,
+    paymentAvailability: expectedPayment, successorEvidence, payloadPinSha256: finalPin,
+    ...(m66 ? { m66RuntimeReadinessSha256: objectDigest({ ...endHealthObservation,
+      aqGreenOperationalReadiness: (endHealth.body.result ?? endHealth.body).aqGreenOperationalReadiness }) } : {}),
     releaseIdentity: releaseKey(q), schemaTransition });
   // Combined releases continue with the frontend phase of the same qualified
   // revision only after the backend release is fully verified above. Every
@@ -682,7 +727,7 @@ export async function deployBackendSuccessorRelease(api, q, report, options) {
     await deployCombinedFrontendPhase(api, q, report, options, {
       baselineRenderDeployId: live[0].id, baselineRenderSha: baselineSha,
       baselineVercelDeployId: incumbent.vercelDeployId,
-      renderDeployId: finalDeployId, renderSha: q.sha, paymentAvailability: state,
+      renderDeployId: finalDeployId, renderSha: q.sha, paymentAvailability: expectedPayment,
       frontendFiles: frontendFiles.length, backendFiles: backendFiles.length, sourceDeltaSha256 });
 }
 
@@ -717,7 +762,7 @@ export function validateCombinedReceipt(rows, descriptor, targets) {
     baseline.baselineRenderSha !== first.sha && baseline.servingRenderSha === first.sha &&
     baseline.servingRenderDeployId === backendReceipt.renderDeployId &&
     baseline.paymentAvailability === 'Available' &&
-    baseline.paymentAvailability === rows[1].paymentAvailability &&
+     (first.exactSchemaQualification === m66ReleaseMode || baseline.paymentAvailability === rows[1].paymentAvailability) &&
     baseline.paymentAvailability === deployed.paymentAvailability &&
     ['GIT_SOURCE', 'UNVERIFIED_LEGACY', 'RECONCILED_FRONTEND_EFFECT', 'PRIOR_RELEASE_RECEIPT']
       .includes(baseline.baselineVercelSourceProvenance),

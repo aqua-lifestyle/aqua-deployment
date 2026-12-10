@@ -182,8 +182,12 @@ export function createGitHubAdmission(qualified, policy, evidence, now = Date.no
     ['repository', 'sha', 'ciRunId', 'ciRunAttempt', 'policySha256'].every(k => evidence[k] === qualified[k]),
   'ADMISSION_EVIDENCE_MISMATCH');
   const evidenceSha256 = objectDigest(evidence);
+  const m66Release = qualified.exactSchemaQualification === 'aqgreen-m65-m66-release-v1';
   check(qualified.exactSchemaQualification === undefined ? evidence.exactSchemaEvidence === undefined :
-    qualified.qualificationOnly === true && evidence.exactSchemaEvidence?.mode === qualified.exactSchemaQualification,
+    qualified.qualificationOnly === !m66Release && evidence.exactSchemaEvidence?.mode === qualified.exactSchemaQualification &&
+    (!m66Release || evidence.exactSchemaEvidence?.outcome === 'M66_SCHEMA_FIRST_DEPLOYMENT_READY' &&
+      evidence.exactSchemaEvidence?.sourceSha === qualified.sha && evidence.exactSchemaEvidence?.executorSha === qualified.executorSha &&
+      evidence.exactSchemaEvidence?.releaseRunId === qualified.releaseRunId),
   'ADMISSION_EXACT_SCHEMA_PURPOSE_MISMATCH');
   const binding = Object.fromEntries([...receiptBindings,
     ...(qualified.memberRelease !== undefined ? ['memberRelease'] : []),
