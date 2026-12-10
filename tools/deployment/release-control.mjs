@@ -32,7 +32,7 @@ import { memberPolicy, memberPolicyDigest, memberRuntimeSettings, MemberReleaseD
   validateMemberContinuation, validateMemberIdentity, verifyMemberSource, verifyMemberAuthority, validateMemberReceipt, deployMemberRelease } from './member-release.mjs';
 import { approvedSchemaReadback, validSchemaPolicy, verifySchemaFirst, validateMigrationDelta,
   SchemaFirstDenied, isCleanStartSchemaKind, completedMigration55PolicyKind } from './commission-schema-first.mjs';
-import { exactSchemaMode, exactSchemaSha, exactSchemaCiRun, releaseCustodian, validateExactSchemaPurpose,
+import { exactSchemaModes, exactSchemaSourceMatches, m66SchemaMode, verifyM66ReleaseArtifacts, releaseCustodian, validateExactSchemaPurpose,
   exactSchemaHistoryRunIds, reconcileExactSchemaHistory, reconcileReceiverPriorHistory,
   readExactSchemaReadback, validateExactSchemaReadback,
   verifyExactSchemaSqlArtifacts } from './exact-schema-qualification.mjs';
@@ -205,13 +205,15 @@ export async function validateExecutorApproval(api, identity, policy = standingP
   'EXECUTOR_ADMINISTRATOR_APPROVAL_REQUIRED');
   if (identity.exactSchemaQualification !== undefined) requireThat(pr.merged_by.id === releaseCustodian.id &&
     pr.merged_by.login === releaseCustodian.login, 'EXACT_SCHEMA_CUSTODIAN_MERGE_REQUIRED');
-  if (identity.fullV2Deployment !== undefined) {
+  const m66 = identity.exactSchemaQualification === m66SchemaMode;
+  if (identity.fullV2Deployment !== undefined || m66) {
     const reviews = await api.executor(`/pulls/${pr.number}/reviews?per_page=100`);
+    const eligibleReviewers = m66 ? [releaseCustodian] : policy.authorization.administrators;
     requireThat(Array.isArray(reviews) && reviews.length < 100 && shaPattern.test(pr.head?.sha ?? '') &&
-      positiveAttempt(pr.user?.id) && policy.authorization.administrators.some(admin => admin.id !== pr.user.id &&
+      positiveAttempt(pr.user?.id) && eligibleReviewers.some(admin => admin.id !== pr.user.id &&
         reviews.filter(row => row.user?.id === admin.id && row.user.login === admin.login && row.state !== 'COMMENTED').at(-1)?.state === 'APPROVED' &&
         reviews.filter(row => row.user?.id === admin.id && row.user.login === admin.login && row.state !== 'COMMENTED').at(-1)?.commit_id === pr.head.sha),
-    'FULLV2_INDEPENDENT_EXACT_HEAD_APPROVAL_REQUIRED');
+    m66 ? 'M66_INDEPENDENT_EXACT_HEAD_APPROVAL_REQUIRED' : 'FULLV2_INDEPENDENT_EXACT_HEAD_APPROVAL_REQUIRED');
   }
   return pr;
 }
@@ -227,14 +229,14 @@ export function validateDispatchInputs(inputs) {
   const mode = Object.hasOwn(inputs, 'qualification_only') ? inputs.qualification_only : false;
   requireThat([true, false, 'true', 'false'].includes(mode), 'EXECUTOR_INPUT_INVALID');
   const releaseMode = Object.hasOwn(inputs, 'release_mode') ? inputs.release_mode : 'full';
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode, fullV2Mode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, ...exactSchemaModes, receiverReleaseMode, fullV2Mode]
       .includes(releaseMode) &&
     (releaseMode !== memberPolicy.mode || inputs.sha === memberPolicy.frontendSha),
   'EXECUTOR_INPUT_INVALID');
   const prospectiveMode = inputs.prospective_mode ?? 'none';
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode), 'EXECUTOR_INPUT_INVALID');
-  if (releaseMode === exactSchemaMode) requireThat((mode === true || mode === 'true') && prospectiveMode === 'none' &&
-    inputs.sha === exactSchemaSha && inputs.ci_run_id === exactSchemaCiRun, 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
+  if (exactSchemaModes.includes(releaseMode)) requireThat((mode === true || mode === 'true') && prospectiveMode === 'none' &&
+    exactSchemaSourceMatches(releaseMode, inputs.sha, inputs.ci_run_id, inputs.ci_run_attempt), 'EXACT_SCHEMA_QUALIFICATION_SCOPE_REQUIRED');
   if (releaseMode === receiverReleaseMode) requireThat((mode === false || mode === 'false') &&
     prospectiveMode === 'none' && inputs.sha === receiverSourceSha, 'RECEIVER_RELEASE_SCOPE_REQUIRED');
   if (releaseMode === fullV2Mode) requireThat(prospectiveMode === 'none' && inputs.sha === fullV2Source,
@@ -315,7 +317,7 @@ export async function loadProspectiveRecovery(api, inputs, qualified, releaseRun
 export function freezeCandidate(qualified, env, policy = standingPolicy, qualificationOnly = false,
   releaseMode = 'full', prospectiveMode = 'none') {
   requireThat(typeof qualificationOnly === 'boolean', 'EXECUTOR_INPUT_INVALID');
-  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, exactSchemaMode, receiverReleaseMode, fullV2Mode]
+  requireThat(['full', memberPolicy.mode, frontendReleaseMode, backendSuccessorMode, combinedMode, ...exactSchemaModes, receiverReleaseMode, fullV2Mode]
     .includes(releaseMode), 'EXECUTOR_INPUT_INVALID');
   requireThat(['none', 'capture-baseline', 'authorize'].includes(prospectiveMode) &&
     (prospectiveMode === 'none' || qualified.sha === prospectiveRecovery.targetSha && releaseMode === 'full'),
@@ -329,7 +331,7 @@ export function freezeCandidate(qualified, env, policy = standingPolicy, qualifi
     (!external || (shaPattern.test(env.GITHUB_SHA) && env.GITHUB_WORKFLOW_SHA === env.GITHUB_SHA)),
   'RELEASE_CONTEXT_UNVERIFIABLE');
   const candidate = { ...qualified, version: external ? 4 : 3, qualificationOnly,
-    ...(releaseMode === exactSchemaMode ? { exactSchemaQualification: exactSchemaMode } : {}),
+    ...(exactSchemaModes.includes(releaseMode) ? { exactSchemaQualification: releaseMode } : {}),
     ...(releaseMode === receiverReleaseMode ? { receiverDeployment: receiverReleaseMode } : {}),
     ...(releaseMode === fullV2Mode ? { fullV2Deployment: fullV2Mode } : {}),
     ...(prospectiveMode !== 'none' ? { prospectiveMode } : {}),
@@ -2462,8 +2464,9 @@ export async function main(env, options = {}) {
     const isFullV2 = q.fullV2Deployment !== undefined;
     if (isFullV2) await verifyFullV2Admission(api, q, JSON.parse(readFileSync(env.FULLV2_BUILD_FILE, 'utf8')), plan, qualify);
     const exactProof = q.exactSchemaQualification !== undefined ? validateExactSchemaReadback(
-      options.exactSchemaReadback ?? readExactSchemaReadback(), q, plan.exactHistoricalReconciliation,
-      verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now) : null;
+      options.exactSchemaReadback ?? readExactSchemaReadback(q), q, plan.exactHistoricalReconciliation,
+      verifyExactSchemaSqlArtifacts(q, env.SOURCE_DIR), options.now,
+      q.exactSchemaQualification === m66SchemaMode ? await verifyM66ReleaseArtifacts(api, q) : undefined) : null;
     const schemaProof = !receiverMode && !isFullV2 && !exactProof && q.memberRelease === undefined && q.backendSuccessor === undefined ?
       await verifySchemaFirst(api, q, policy, readSource,
         options.schemaReadback ?? approvedSchemaReadback, !!plan.baseline, options.now) : null;

@@ -29,6 +29,7 @@ on:
           - post-normal-backend-v1
           - post-normal-backend-frontend-v1
           - aqgreen-m58-m60-qualification-v1
+          - aqgreen-m65-m66-qualification-v1
           - aqgreen-m57-m60-receiver-v1
           - aqgreen-fullv2-v1
           - aqgreen-verify-live-receiver-v1
